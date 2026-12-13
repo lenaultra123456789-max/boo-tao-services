@@ -1834,7 +1834,7 @@ class ModalCadastroFarm(discord.ui.Modal, title="Cadastro de Farm"):
             )
             return
 
-        novo_nick = f"🌙१﹒farm﹕{apelido_limpo}﹒⠀⨳"[:32]
+        novo_nick = f"🏮१﹒farm﹕{apelido_limpo}﹒⠀⨳"[:32]
         aviso_nick = ""
         try:
             await membro.edit(
@@ -1863,7 +1863,7 @@ class ModalCadastroFarm(discord.ui.Modal, title="Cadastro de Farm"):
             )
             return
 
-        titulo_topico = f"꣑𓍢⠀﹑⠀Lunar﹒Farm﹕{apelido_limpo}⠀﹒⠀🌙१"[:100]
+        titulo_topico = f"꣑𓍢⠀﹑Farm﹕{apelido_limpo}⠀﹒⠀🏮१"[:100]
         conteudo_topico = f"{nome_completo} / pix: {chave_pix}"
 
         try:
@@ -2055,7 +2055,7 @@ class ModalTopicoPedidos(discord.ui.Modal, title="Cadastro de Farm — Tópico")
             )
             return
 
-        titulo_topico = "꣑𓍢⠀﹑⠀Lunar﹒Farm﹕⠀﹒⠀🌙१"[:100]
+        titulo_topico = "꣑𓍢⠀﹑⠀Farm﹕⠀﹒⠀🏮१"[:100]
         conteudo_topico = f"{nome_completo} / pix: {chave_pix}"
 
         try:
@@ -4759,7 +4759,7 @@ def emoji_valido(emoji: str) -> bool:
 
 def montar_embeds_cores() -> list[discord.Embed]:
     linhas = [
-        f"⪩⠀﹒⠀❜<:v_lacinho:1580280717093503148> ⠀﹒⠀<@&{cargo_id}>"
+        f"*❜*<:v_lacinho:1580280717093503148> ⠀﹒⠀<@&{cargo_id}>"
         for cargo_id, _ in CARGOS_CORES
     ]
     return [
