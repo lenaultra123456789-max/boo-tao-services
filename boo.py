@@ -4762,10 +4762,10 @@ def montar_embeds_cores() -> list[discord.Embed]:
         f"*❜*<:v_lacinho:1580280717093503148> ⠀﹒⠀<@&{cargo_id}>"
         for cargo_id, _ in CARGOS_CORES
     ]
-    return [
-        discord.Embed(description=DESCRICAO_CORES_1, color=COR_VERMELHO),
-        discord.Embed(description="\n".join(linhas), color=COR_VERMELHO),
-    ]
+    embeds = [discord.Embed(description=DESCRICAO_CORES_1, color=COR_VERMELHO)]
+    if linhas:  # embed vazio é recusado pelo Discord
+        embeds.append(discord.Embed(description="\n".join(linhas), color=COR_VERMELHO))
+    return embeds
 
 
 # ------------------------------------------------------------------------------
@@ -4979,6 +4979,62 @@ async def cmd_criar_cor(
             )
         if falhas:
             texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
+    await interaction.followup.send(
+        texto, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+# ------------------------------------------------------------------------------
+# /remover_cor
+# ------------------------------------------------------------------------------
+@bot.tree.command(
+    name="remover_cor",
+    description="Remove uma cor do painel /cores (e apaga o cargo, se quiser)",
+)
+@app_commands.default_permissions(administrator=True)
+@app_commands.describe(
+    cargo="Cargo da cor que será removida",
+    apagar_cargo="Também apagar o cargo do servidor (padrão: sim)",
+)
+async def cmd_remover_cor(
+    interaction: discord.Interaction,
+    cargo: discord.Role,
+    apagar_cargo: bool = True,
+):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "❌ Use este comando dentro do servidor.", ephemeral=True
+        )
+        return
+    if not any(cid == cargo.id for cid, _ in CARGOS_CORES):
+        await interaction.response.send_message(
+            "❌ Esse cargo não está no painel de cores. Escolha um cargo que apareça no menu do `/cores`.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    nome_cargo = cargo.name
+    await remover_cor_db(cargo.id)  # tira do menu e do embed
+    ok, falhas = await atualizar_paineis_cores()
+    texto = f"🗑️ Cor **{nome_cargo}** removida do painel ({ok} painel(is) atualizado(s))."
+    if falhas:
+        texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
+
+    if apagar_cargo:
+        try:
+            await cargo.delete(reason=f"/remover_cor por {interaction.user}")
+            texto += "\n🧹 Cargo apagado do servidor."
+        except discord.Forbidden:
+            texto += (
+                "\n⚠️ Não consegui apagar o cargo. Coloque o cargo do bot acima dele "
+                "e dê a permissão **Gerenciar Cargos**."
+            )
+        except discord.HTTPException as e:
+            texto += f"\n⚠️ Erro ao apagar o cargo: {e}"
+    else:
+        texto += "\nO cargo continua no servidor."
     await interaction.followup.send(
         texto, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
     )
