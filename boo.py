@@ -7379,4 +7379,26 @@ if __name__ == "__main__":
         raise RuntimeError(
             "Defina a variável de ambiente DISCORD_TOKEN antes de rodar o bot."
         )
-    bot.run(token_final)
+    try:
+        bot.run(token_final.strip())
+    except discord.PrivilegedIntentsRequired:
+        print(
+            "\n❌ ERRO: intents privilegiados desligados.\n"
+            "Abra discord.com/developers → seu app → Bot → Privileged Gateway Intents\n"
+            "e LIGUE 'Server Members Intent' e 'Message Content Intent'. Salve e reinicie.\n",
+            flush=True,
+        )
+        raise SystemExit(1)
+    except discord.LoginFailure:
+        print(
+            "\n❌ ERRO: token inválido. Gere um novo em Developer Portal → Bot → Reset Token\n"
+            "e cole na variável DISCORD_TOKEN (sem aspas e sem espaços).\n",
+            flush=True,
+        )
+        raise SystemExit(1)
+    except Exception as e:
+        import traceback
+
+        print(f"\n❌ ERRO ao iniciar o bot: {type(e).__name__}: {e}\n", flush=True)
+        traceback.print_exc()
+        raise SystemExit(1)
