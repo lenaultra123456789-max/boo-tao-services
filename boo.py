@@ -658,6 +658,7 @@ class CargosFarmView(discord.ui.View):
 # ==============================================================================
 ID_CANAL_REGRAS_SERVIDOR = 0
 IMAGEM_BANNER_REGRAS_SERVIDOR = ""
+IMAGEM_BANNER_BOASVINDAS = ""
 IMAGEM_BANNER_FEEDBACK_GALERIA = ""
 
 
@@ -1532,7 +1533,7 @@ class BooTaoBot(commands.Bot):
             atualizar_contador.start()
         self.tree.interaction_check = checar_permissao_global
         cmds = await self.tree.sync()
-        print(f"[Boo Tao] VERSÃO v8 · {len(cmds)} comandos sincronizados · limpar_cores={'limpar_cores' in [c.name for c in cmds]}")
+        print(f"[Boo Tao] VERSÃO v9 · {len(cmds)} comandos sincronizados · limpar_cores={'limpar_cores' in [c.name for c in cmds]} · boasvindas={'definir_boasvindas' in [c.name for c in cmds]}")
 
 
 bot = BooTaoBot()
@@ -5313,6 +5314,7 @@ async def cmd_stats_farm(
 ID_CANAL_CORES = 0
 ID_CANAL_BOOST = 0
 ID_CANAL_SERVICOS = 0
+ID_CANAL_BOASVINDAS = 0
 
 # chave -> variáveis globais que recebem o ID
 CONFIG_ITENS: dict[str, tuple[str, ...]] = {
@@ -5328,6 +5330,7 @@ CONFIG_ITENS: dict[str, tuple[str, ...]] = {
     "canal_feedback": ("ID_CANAL_FEEDBACK",),
     "canal_demanda": ("ID_CANAL_VOZ_DEMANDA",),
     "canal_servicos": ("ID_CANAL_SERVICOS",),
+    "canal_boasvindas": ("ID_CANAL_BOASVINDAS",),
     "cargo_manual": ("ID_CARGO_EQUIPE_MANUAL",),
     "cargo_script": ("ID_CARGO_EQUIPE_SCRIPT",),
     "categoria_finalizados": ("ID_CATEGORIA_FINALIZADOS",),
@@ -5347,6 +5350,7 @@ CONFIG_ROTULOS: dict[str, str] = {
     "canal_feedback": "Canal de feedback",
     "canal_demanda": "Canal de demanda",
     "canal_servicos": "Canal de serviços",
+    "canal_boasvindas": "Canal de boas-vindas",
     "cargo_manual": "Cargo Manual",
     "cargo_script": "Cargo Script",
     "categoria_finalizados": "Categoria de finalizados",
@@ -5758,7 +5762,7 @@ def montar_embed_welcome(guild: discord.Guild) -> discord.Embed:
             ("Serviços", ID_CANAL_SERVICOS),
         )
     )
-    return discord.Embed(
+    embed_welcome = discord.Embed(
         description=(
             " 𓏵\u200e⠀﹒⠀*❜*<:v_lacinho:1580280717093503148> ⠀﹒⠀`B` `E` `M` - `V` `I` `N` `D` `O`\n"
             f"{SEP_TEXTO}\n"
@@ -5772,13 +5776,59 @@ def montar_embed_welcome(guild: discord.Guild) -> discord.Embed:
             f"{DECOR_FECHO_B}"
         ).replace(" 𓏵", "** 𓏵", 1)
     )
+    if IMAGEM_BANNER_BOASVINDAS:
+        embed_welcome.set_image(url=IMAGEM_BANNER_BOASVINDAS)
+    return embed_welcome
+
+
+@bot.tree.command(
+    name="definir_boasvindas",
+    description="Define o canal e a imagem da mensagem de boas-vindas",
+)
+@app_commands.default_permissions(administrator=True)
+@app_commands.describe(
+    canal="Canal onde as boas-vindas serão enviadas",
+    imagem="Link direto da imagem (opcional). Escreva 'remover' para tirar a imagem",
+    testar="Enviar agora uma mensagem de teste no canal",
+)
+async def cmd_definir_boasvindas(
+    interaction: discord.Interaction,
+    canal: discord.TextChannel,
+    imagem: str | None = None,
+    testar: bool = False,
+):
+    await _definir_config("canal_boasvindas", canal.id)
+    texto = f"✅ **Canal de boas-vindas** definido para {canal.mention}."
+    if imagem is not None:
+        imagem = imagem.strip()
+        if imagem.lower() == "remover":
+            await _definir_config("img_boasvindas", "")
+            texto += "\n🗑️ Imagem removida."
+        elif imagem.startswith(("http://", "https://")) and len(imagem) <= 1500:
+            await _definir_config("img_boasvindas", imagem)
+            texto += "\n🖼️ Imagem definida."
+        else:
+            texto += "\n⚠️ Imagem ignorada: envie um link que comece com `https://`."
+    if testar:
+        try:
+            await canal.send(
+                content=interaction.user.mention,
+                embed=montar_embed_welcome(interaction.guild),
+                allowed_mentions=discord.AllowedMentions(users=True),
+            )
+            texto += "\n📨 Mensagem de teste enviada."
+        except (discord.Forbidden, discord.HTTPException) as e:
+            texto += f"\n⚠️ Não consegui enviar no canal: {e}"
+    await interaction.response.send_message(texto, ephemeral=True)
 
 
 @bot.listen("on_member_join")
 async def _boas_vindas_membro(member: discord.Member):
     if member.bot:
         return
-    canal = member.guild.system_channel
+    canal = member.guild.get_channel(ID_CANAL_BOASVINDAS) if ID_CANAL_BOASVINDAS else None
+    if canal is None:
+        canal = member.guild.system_channel
     if not isinstance(canal, discord.TextChannel):
         return
     try:
@@ -6540,6 +6590,7 @@ IMAGENS_CONFIG: dict[str, tuple[str, str]] = {
     "pedido_script": ("IMAGEM_BANNER_PEDIDO_SCRIPT", "Pedido script"),
     "pedido_manual": ("IMAGEM_BANNER_PEDIDO_MANUAL", "Pedido manual"),
     "regras_servidor": ("IMAGEM_BANNER_REGRAS_SERVIDOR", "Regras do servidor"),
+    "boasvindas": ("IMAGEM_BANNER_BOASVINDAS", "Boas-vindas"),
 }
 
 _OPCOES_IMAGEM = [
