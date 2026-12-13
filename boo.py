@@ -4708,12 +4708,36 @@ async def limpar_cores_orfas() -> int:
     """Remove do painel as cores cujo cargo não existe mais (apagado manualmente)."""
     if not bot.guilds:
         return 0  # cache ainda não carregou: não arrisca apagar nada
+    # Pergunta direto ao Discord (não depende do cache)
+    ids_existentes: set[int] = set()
+    for g in bot.guilds:
+        try:
+            ids_existentes.update(r.id for r in await g.fetch_roles())
+        except discord.HTTPException:
+            return 0  # não conseguiu confirmar: não apaga nada
     removidas = 0
     for cargo_id, _ in list(CARGOS_CORES):
-        if not _cargo_existe_em_algum_servidor(cargo_id):
+        if cargo_id not in ids_existentes:
             await remover_cor_db(cargo_id)
             removidas += 1
     return removidas
+
+
+@bot.tree.command(
+    name="limpar_cores",
+    description="Remove do painel /cores as cores cujo cargo foi apagado",
+)
+@app_commands.default_permissions(administrator=True)
+async def cmd_limpar_cores(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    removidas = await limpar_cores_orfas()
+    ok, falhas = await atualizar_paineis_cores()
+    texto = f"🧹 {removidas} cor(es) com cargo apagado removida(s).\n"
+    texto += f"✅ {ok} painel(is) atualizado(s)."
+    if falhas:
+        texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
+    texto += f"\n📊 Cores no menu: {len(CARGOS_CORES)}/25"
+    await interaction.followup.send(texto, ephemeral=True)
 
 
 @bot.listen("on_guild_role_delete")
