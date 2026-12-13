@@ -133,12 +133,13 @@ DESCRICAO_TRANSCRIPT_PV = modelo_texto_1(
 # ==============================================================================
 # IDs dos cargos da sua equipe
 IDS_CARGOS_EQUIPE = {
-    1460796011286106330,  # ID do cargo Staff / Equipe
+    1512114340885696602,  # cargo Staff / Adm
 }
 
 # Usuários com permissão TOTAL em todos os comandos (por ID, sem depender de cargo)
 IDS_USUARIOS_TOTAL = {
-    1417364418618069084,
+    1417364418618069084,  # dona principal
+    754515307942510739,  # dona secundária
 }
 
 # IDs dos cargos de Farms (pilots/farmers)
@@ -230,8 +231,6 @@ DB_MP = str(BASE_DIR / "pagamentos_mp.db")
 ID_CARGO_FIDELIDADE = 1485359649292292178
 META_TICKETS_MES = 3
 
-ID_CANAL_TERMOS_FARM = 0
-ID_CARGO_TERMOS_FARM = 1460736116364677331
 
 CATEGORIAS_TICKET_DEMANDA: tuple[int, ...] = ()  # /definir_categorias
 ID_CANAL_VOZ_DEMANDA = 0
@@ -240,8 +239,7 @@ PREFIXO_DEMANDA = "⩇⩇﹒demanda﹒⚘१﹕"
 ID_CATEGORIA_TICKETS = 0
 ID_CANAL_PEDIDOS = 0
 ID_CANAL_LOGS = 0
-ID_CANAL_TERMOS = 0
-ID_CARGO_STAFF = 1572131517826605068
+ID_CARGO_STAFF = 1512114340885696602
 ID_CANAL_ENTREGAS = 0
 ID_CANAL_FEEDBACK = 0
 ID_CANAL_FEEDBACK_5_ESTRELAS = 0
@@ -250,7 +248,7 @@ ID_CANAL_FEEDBACK_5_ESTRELAS = 0
 # 🤝 CONFIGURAÇÕES DE PARCERIA
 # ==============================================================================
 ID_CANAL_PARCERIAS = 0  # /definir_canal_parceria
-ID_CARGO_PING_PARCERIA = 1473089409799946319
+ID_CARGO_PING_PARCERIA = 1545870930134437970
 ID_CARGO_PARCEIRO = 1478016451616047185
 ID_CARGO_PROMOTOR = 1568424915303141386
 ID_CARGO_LOGIN_PREENCHIDO = 1466081617620504793  # cargo dado a quem preenche a Ficha de Login
@@ -258,11 +256,11 @@ ID_CARGO_LOGIN_PREENCHIDO = 1466081617620504793  # cargo dado a quem preenche a 
 IMAGEM_BANNER_PARCERIA = ""
 ID_CATEGORIA_FINALIZADOS = 0
 ID_CARGO_OWNER = 1460795857644421190
-ID_CARGO_ADM = 1460796011286106330
+ID_CARGO_ADM = 1512114340885696602
 ID_CARGO_CLIENTE = 1485359647392141392
 
-ID_CARGO_EQUIPE_SCRIPT = 0
-ID_CARGO_EQUIPE_MANUAL = 0
+ID_CARGO_EQUIPE_SCRIPT = 1541265330159099975
+ID_CARGO_EQUIPE_MANUAL = 1541265269622575134
 
 CANAL_CONTADOR_ID = 0
 PREFIXO_NOME = "⩇⩇﹒membros﹒⚘१﹕"
@@ -292,7 +290,6 @@ IMAGEM_BANNER_FEEDBACK = ""
 IMAGEM_BANNER_PEDIDO_SCRIPT = ""
 IMAGEM_BANNER_PEDIDO_MANUAL = ""
 IMAGEM_EXEMPLO_FEEDBACK_FARM = ""
-IMAGEM_BANNER_TERMOS_FARM = ""
 
 COR_EMBED = COR_VERMELHO
 
@@ -303,41 +300,35 @@ OPCOES_JOGO_PEDIDO = [
     app_commands.Choice(name="Zenless", value="Zenless"),
 ]
 
+_GIROS_ABAIXO = {5: 8.00, 10: 16.00, 20: 26.00, 30: 36.00, 40: 46.00, 50: 56.00,
+                  60: 66.00, 70: 76.00, 80: 86.00, 90: 96.00, 100: 106.00}
+_GIROS_ACIMA = {5: 9.00, 10: 18.00, 20: 28.00, 30: 38.00, 40: 48.00, 50: 58.00,
+                60: 68.00, 70: 78.00, 80: 88.00, 90: 98.00, 100: 108.00}
+
+# Mesma tabela para Manual e Script. Para separar, troque os valores de um dos lados.
 PACOTES_GIROS = {
-    "script": {
-        "abaixo": {5: 8.00, 10: 14.00, 20: 24.00, 30: 34.00, 40: 44.00, 50: 54.00, 60: 64.00},
-        "acima":  {5: 9.00, 10: 18.00, 20: 28.80, 30: 38.80, 40: 48.80, 50: 58.80, 60: 68.80},
-    },
-    "manual": {
-        "abaixo": {5: 9.00, 10: 18.00, 20: 28.80, 30: 38.80, 40: 48.80, 50: 58.80, 60: 68.80},
-        "acima":  {5: 9.00, 10: 23.00, 20: 33.00, 30: 46.00, 40: 56.00, 50: 66.00, 60: 76.00},
-    },
+    "script": {"abaixo": dict(_GIROS_ABAIXO), "acima": dict(_GIROS_ACIMA)},
+    "manual": {"abaixo": dict(_GIROS_ABAIXO), "acima": dict(_GIROS_ACIMA)},
 }
 
 
 def calcular_valor_giros(quantidade: int, metodo: str, exploracao: str) -> float:
     tabela = PACOTES_GIROS[metodo][exploracao]
+    faixas = sorted(tabela)
     if quantidade in tabela:
         base = tabela[quantidade]
-    elif quantidade < 5:
-        base = quantidade * (tabela[5] / 5)
-    elif quantidade < 60:
-        faixas = sorted(tabela.keys())
-        for i in range(len(faixas) - 1):
-            q1, q2 = faixas[i], faixas[i + 1]
+    elif quantidade < faixas[0]:
+        base = quantidade * (tabela[faixas[0]] / faixas[0])
+    elif quantidade > faixas[-1]:
+        base = quantidade * (tabela[faixas[-1]] / faixas[-1])
+    else:
+        base = 0.0
+        for q1, q2 in zip(faixas, faixas[1:]):
             if q1 < quantidade < q2:
                 unit = (tabela[q2] - tabela[q1]) / (q2 - q1)
                 base = tabela[q1] + (quantidade - q1) * unit
                 break
-    else:
-        unit_60 = tabela[60] / 60
-        base = quantidade * unit_60
-
-    if quantidade > 70:
-        base *= 1.20
-
     return round(base, 2)
-
 
 # ==============================================================================
 # 🗄️ PERSISTÊNCIA SQLITE (LOJA/FIDELIDADE, SORTEIOS E MERCADO PAGO)
@@ -595,19 +586,8 @@ async def registrar_abertura_ticket_mensal(
 
 
 # ==============================================================================
-# 📜 TERMOS DOS FARMS (MÚLTIPLOS EMBEDS + BOTÃO PERSISTENTE)
+# 🎭 CARGOS DOS FARMS (BOTÕES MANUAL / SCRIPT)
 # ==============================================================================
-def montar_embeds_termos_farm() -> list[discord.Embed]:
-    # Textos-modelo (troque o conteúdo). O botão "Aceito os termos"
-    # (AceitarTermosFarmView) fica na mesma mensagem e entrega o cargo ID_CARGO_TERMOS_FARM.
-    embed_guia = discord.Embed(description=texto_placeholder_2("GUIA", "FARM"))
-    embed_termos_1 = discord.Embed(description=texto_placeholder_1("TERMOS", "FARM"))
-    embed_termos_2 = discord.Embed(description=texto_placeholder_2("TERMOS", "FARM"))
-    embed_termos_2.set_image(url=IMAGEM_BANNER_TERMOS_FARM)
-    embed_termos_2.set_footer(text=f"{NOME_LOJA} • Termos dos Farms")
-    return [embed_guia, embed_termos_1, embed_termos_2]
-
-
 class CargosFarmView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -673,72 +653,16 @@ class CargosFarmView(discord.ui.View):
         await self._alternar_cargo(interaction, ID_CARGO_EQUIPE_SCRIPT, "Script")
 
 
-class AceitarTermosFarmView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(
-        label="१⠀﹒⠀Aceito os termos",
-        style=discord.ButtonStyle.secondary,
-        emoji="<:bina:1571014572889083994>",
-        custom_id="damselette_aceitar_termos_farm",
-    )
-    async def btn_aceitar_termos(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            await interaction.response.send_message(
-                "❌ Este botão só funciona dentro do servidor.", ephemeral=True
-            )
-            return
-
-        cargo = interaction.guild.get_role(ID_CARGO_TERMOS_FARM)
-        if not cargo:
-            await interaction.response.send_message(
-                "❌ Não encontrei o cargo configurado. Avise a administração!",
-                ephemeral=True,
-            )
-            return
-
-        if cargo in interaction.user.roles:
-            await interaction.response.send_message(
-                f"🍒 Você já aceitou os termos e possui o cargo {cargo.mention}!",
-                ephemeral=True,
-            )
-            return
-
-        try:
-            await interaction.user.add_roles(
-                cargo, reason="Aceitou os Termos de Farm da Boo Tao Services"
-            )
-        except discord.Forbidden:
-            await interaction.response.send_message(
-                "❌ Não tenho permissão para entregar esse cargo. Verifique se o cargo do bot está acima dele!",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.send_message(
-            f"✅ Termos aceitos com sucesso! Você recebeu o cargo {cargo.mention}. Bom trabalho!",
-            ephemeral=True,
-        )
-
-
 # ==============================================================================
-# 💎 TERMOS DO CLIENTE (MÚLTIPLOS EMBEDS)
+# 📋 REGRAS DO SERVIDOR
 # ==============================================================================
-ID_CANAL_TERMOS_CLIENTE = 0
-EMOJI_TERMOS_CLIENTE = "<:ColumbinaHeart:1559531697777807390>"
-
 ID_CANAL_REGRAS_SERVIDOR = 0
-ID_CANAL_CUPONS = 1558679093355085904
 IMAGEM_BANNER_REGRAS_SERVIDOR = ""
 IMAGEM_BANNER_FEEDBACK_GALERIA = ""
-IMAGEM_BANNER_CUPONS = ""
 
 
 # ==============================================================================
-# 📋 REGRAS DO SERVIDOR, AVALIAÇÃO NO PV E CUPONS SEMANAIS
+# 📋 REGRAS DO SERVIDOR E AVALIAÇÃO NO PV
 # ==============================================================================
 def montar_embeds_regras_servidor() -> list[discord.Embed]:
     embed_topo = discord.Embed(description=texto_placeholder_1("REGRAS", "SERVIDOR"))
@@ -766,68 +690,6 @@ def montar_embed_avalie_pv(nome_canal: str, nome_guild: str) -> discord.Embed:
     embed.set_image(url=IMAGEM_BANNER_FEEDBACK_GALERIA)
     embed.set_footer(text=f"{NOME_LOJA} • Avaliação de Atendimento")
     return embed
-
-
-def montar_embed_cupons_fixos() -> discord.Embed:
-    embed = discord.Embed(
-        description=modelo_texto_2(
-            "CUPONS",
-            "OFICIAIS",
-            "texto pequeno de informação.",
-            ["CUPOM – 00% OFF", "CUPOM – 00% OFF", "CUPOM – 00% OFF"],
-        )
-    )
-    embed.set_image(url=IMAGEM_BANNER_CUPONS)
-    embed.set_footer(text=f"{NOME_LOJA} • Cupons Oficiais")
-    return embed
-
-
-DESCONTOS_CUPOM_TERCA = (5, 8, 9, 7, 10)
-
-
-def escolher_desconto_cupom_terca(codigo_anterior: str | None = None) -> int:
-    opcoes = list(DESCONTOS_CUPOM_TERCA)
-    if codigo_anterior:
-        m = re.match(r"TERCA(\d+)-", codigo_anterior)
-        if m and int(m.group(1)) in opcoes:
-            opcoes.remove(int(m.group(1)))  # não repete o desconto da semana passada
-    return random.choice(opcoes)
-
-
-def gerar_codigo_cupom_terca(desconto: int) -> str:
-    sufixo = "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=6))
-    return f"TERCA{desconto}-{sufixo}"
-
-
-def montar_embed_cupom_terca(codigo: str, desconto: int) -> discord.Embed:
-    embed = discord.Embed(
-        description=modelo_texto_1(
-            "CUPOM",
-            "TERÇA",
-            f"Cupom exclusivo para clientes: {codigo} ({desconto}% OFF)!",
-            "Assim que alguém abrir um ticket este cupom é excluído; se ninguém abrir até segunda-feira, ele também é excluído.",
-        )
-    )
-    embed.set_image(url=IMAGEM_BANNER_CUPONS)
-    embed.set_footer(text=f"{NOME_LOJA} • Cupom Semanal de Terça ({desconto}% OFF)")
-    return embed
-
-
-async def init_db_cupons_terca():
-    async with aiosqlite.connect(DB_LOJA) as db:
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS cupom_terca_ativo (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                codigo TEXT NOT NULL,
-                canal_id INTEGER NOT NULL,
-                mensagem_id INTEGER NOT NULL,
-                semana_iso TEXT NOT NULL,
-                ativo INTEGER NOT NULL DEFAULT 1
-            )
-            """
-        )
-        await db.commit()
 
 
 # ==============================================================================
@@ -927,7 +789,6 @@ class FormularioTicketModal(discord.ui.Modal):
 
         if isinstance(interaction.user, discord.Member):
             await registrar_abertura_ticket_mensal(interaction.user, canal_ticket)
-        await excluir_cupom_terca_ativo("ticket aberto por cliente")
 
         embed_resumo = discord.Embed(
             description=modelo_texto_2(
@@ -1384,7 +1245,7 @@ def montar_embed_mp(dados: dict, incluir_qr_anexo: bool = False) -> discord.Embe
                 "PIX",
                 "EXPIRADO",
                 "Esta cobrança Pix no Mercado Pago não foi concluída dentro do prazo. Gere uma nova com /pix.",
-                [servico_valor, f"Confira os termos em {mencao_termos()}"],
+                [servico_valor],
             )
         )
 
@@ -1396,7 +1257,6 @@ def montar_embed_mp(dados: dict, incluir_qr_anexo: bool = False) -> discord.Embe
             [
                 servico_valor,
                 f"Expira {ts_exp} | ID: {dados['payment_id']}",
-                f"Confira os termos em {mencao_termos()}",
             ],
         )
     )
@@ -1653,12 +1513,10 @@ class BooTaoBot(commands.Bot):
         self.add_view(PainelTicketView())
         self.add_view(ControlesTicketView())
         self.add_view(ViewBotaoLogin())
-        self.add_view(AceitarTermosFarmView())
         self.add_view(CargosFarmView())
         self.add_view(ViewBotaoCadastroFarm())
         self.add_view(ViewBotaoTopicoPedidos())
         self.add_view(CopiarCodigoPixView())
-        self.add_view(TabelaValoresPrincipalView())
         self.add_view(PainelSuporteView())
         self.add_view(CoresView())
 
@@ -1669,12 +1527,9 @@ class BooTaoBot(commands.Bot):
         except Exception as e:
             print(f"Erro ao retomar pagamentos Mercado Pago pendentes: {e}")
 
-        await init_db_cupons_terca()
         self.add_view(AvaliacaoEstrelasView("ticket", canal_id=0))
         if not atualizar_contador.is_running():
             atualizar_contador.start()
-        if not verificar_cupom_terca_semanal.is_running():
-            verificar_cupom_terca_semanal.start()
         self.tree.interaction_check = checar_permissao_global
         await self.tree.sync()
 
@@ -1813,90 +1668,6 @@ class AvaliacaoEstrelasView(discord.ui.View):
         await self._registrar_estrela(interaction, 5)
 
 
-async def excluir_cupom_terca_ativo(motivo: str):
-    await init_db_cupons_terca()
-    async with aiosqlite.connect(DB_LOJA) as db:
-        async with db.execute(
-            "SELECT codigo, canal_id, mensagem_id FROM cupom_terca_ativo WHERE id = 1 AND ativo = 1"
-        ) as cur:
-            row = await cur.fetchone()
-        if not row:
-            return
-        _, canal_id, mensagem_id = row
-        await db.execute("UPDATE cupom_terca_ativo SET ativo = 0 WHERE id = 1")
-        await db.commit()
-
-    canal = bot.get_channel(canal_id)
-    if canal is None:
-        try:
-            canal = await bot.fetch_channel(canal_id)
-        except Exception:
-            canal = None
-    if isinstance(canal, discord.TextChannel):
-        try:
-            msg = await canal.fetch_message(mensagem_id)
-            await msg.delete()
-        except Exception:
-            pass
-    print(f"[Cupom Terça] Cupom excluído ({motivo}).")
-
-
-async def soltar_cupom_terca_agora(
-    canal_destino: discord.TextChannel | None = None, forcar: bool = False
-) -> int | None:
-    await init_db_cupons_terca()
-    agora_br = datetime.now(timezone(timedelta(hours=-3)))
-    semana_iso = agora_br.strftime("%G-W%V")
-
-    async with aiosqlite.connect(DB_LOJA) as db:
-        async with db.execute(
-            "SELECT semana_iso, ativo, codigo FROM cupom_terca_ativo WHERE id = 1"
-        ) as cur:
-            row = await cur.fetchone()
-
-    if not forcar and row and row[0] == semana_iso:
-        return
-
-    if row and row[1] == 1:
-        await excluir_cupom_terca_ativo("renovação de terça-feira")
-
-    destino = canal_destino
-    if not isinstance(destino, discord.TextChannel):
-        c = bot.get_channel(ID_CANAL_CUPONS)
-        if c is None:
-            try:
-                c = await bot.fetch_channel(ID_CANAL_CUPONS)
-            except Exception:
-                c = None
-        if isinstance(c, discord.TextChannel):
-            destino = c
-
-    if not isinstance(destino, discord.TextChannel):
-        return
-
-    desconto = escolher_desconto_cupom_terca(row[2] if row else None)
-    codigo = gerar_codigo_cupom_terca(desconto)
-    msg = await destino.send(embed=montar_embed_cupom_terca(codigo, desconto))
-
-    async with aiosqlite.connect(DB_LOJA) as db:
-        await db.execute(
-            """
-            INSERT INTO cupom_terca_ativo (id, codigo, canal_id, mensagem_id, semana_iso, ativo)
-            VALUES (1, ?, ?, ?, ?, 1)
-            ON CONFLICT(id) DO UPDATE SET
-                codigo = excluded.codigo,
-                canal_id = excluded.canal_id,
-                mensagem_id = excluded.mensagem_id,
-                semana_iso = excluded.semana_iso,
-                ativo = 1
-            """,
-            (codigo, destino.id, msg.id, semana_iso),
-        )
-        await db.commit()
-    print(f"[Cupom Terça] Novo cupom {codigo} ({desconto}% OFF) postado em {destino.id}.")
-    return desconto
-
-
 @tasks.loop(minutes=5)
 async def atualizar_contador():
     if not CANAL_CONTADOR_ID:
@@ -1928,20 +1699,6 @@ async def atualizar_contador():
 
 @atualizar_contador.before_loop
 async def antes_do_loop():
-    await bot.wait_until_ready()
-
-
-@tasks.loop(minutes=1)
-async def verificar_cupom_terca_semanal():
-    agora_br = datetime.now(timezone(timedelta(hours=-3)))
-    if agora_br.weekday() == 0:
-        await excluir_cupom_terca_ativo("prazo encerrado na segunda-feira")
-    elif agora_br.weekday() == 1:
-        await soltar_cupom_terca_agora()
-
-
-@verificar_cupom_terca_semanal.before_loop
-async def antes_do_loop_cupom_terca():
     await bot.wait_until_ready()
 
 
@@ -3183,7 +2940,6 @@ async def enviar_painel(interaction: discord.Interaction):
             "SERVIÇOS",
             "Abra seu ticket e veja seu orçamento. Antes, confira os canais abaixo.",
             [
-                f"{mencao_termos()} ﹒ Veja nossos termos.",
                 f"{mencao_canal(ID_CANAL_SERVICOS, 'o canal de serviços')} ﹒ Veja nossos preços.",
                 "Evite muitas menções no ticket, o bot já marca por você.",
             ],
@@ -3651,7 +3407,7 @@ async def cmd_exploracao(interaction: discord.Interaction):
 
 @bot.tree.command(
     name="farm",
-    description="Envia o encaminhamento do farm, as regras e o canal de termos",
+    description="Envia o encaminhamento do farm e as regras",
 )
 async def cmd_farm(interaction: discord.Interaction):
     embed_farm = discord.Embed(
@@ -3663,7 +3419,6 @@ async def cmd_farm(interaction: discord.Interaction):
                 "Sem conversas no privado",
                 "Sem pressão, respeite os prazos",
                 "Proibido qualquer desrespeito com o funcionário",
-                f"Confira os termos em {mencao_termos()}",
             ],
         )
     )
@@ -3683,7 +3438,7 @@ async def cmd_diferenca(interaction: discord.Interaction):
             "Entenda a diferença entre os dois métodos.",
             [
                 "Manual: execução humana e cuidadosa na conta, com prazo maior conforme a demanda.",
-                f"Script: execução automatizada, mais rápida, sujeita aos termos em {mencao_termos()}.",
+                "Script: execução automatizada, mais rápida, sujeita às condições do serviço.",
             ],
         )
     )
@@ -3763,7 +3518,7 @@ async def cmd_renomear(
 @app_commands.describe(
     quantidade="Quantidade de giros solicitados",
     metodo="Escolha entre Manual ou Script",
-    exploracao="Nível de exploração (Abaixo de 50% ou Acima de 50%)",
+    exploracao="Nível de exploração (Abaixo de 50% ou Acima de 70%)",
     desconto_pct="Desconto opcional em % (ex: 10 para 10%)",
 )
 @app_commands.choices(
@@ -3773,7 +3528,7 @@ async def cmd_renomear(
     ],
     exploracao=[
         app_commands.Choice(name="Abaixo de 50%", value="abaixo"),
-        app_commands.Choice(name="Acima de 50%", value="acima"),
+        app_commands.Choice(name="Acima de 70%", value="acima"),
     ],
 )
 async def cmd_giros(
@@ -3821,7 +3576,7 @@ async def cmd_giros(
 
     titulo_modo = "MA__NUAL__" if metodo.value == "manual" else "SC__RIPT__"
     exp_label = "EXP. BAIXA" if exploracao.value == "abaixo" else "EXP. ALTA"
-    exp_desc = "(Abaixo de 50%)" if exploracao.value == "abaixo" else "(Acima de 50%)"
+    exp_desc = "(Abaixo de 50%)" if exploracao.value == "abaixo" else "(Acima de 70%)"
     label_giros = "1 giro" if quantidade == 1 else f"{quantidade} giros"
 
     linha_desconto = (
@@ -3856,7 +3611,7 @@ async def cmd_giros(
     description="Envia as regras básicas do servidor com a decoração da loja",
 )
 @app_commands.default_permissions(administrator=True)
-@app_commands.describe(canal="Canal onde enviar (padrão: canal de regras/termos)")
+@app_commands.describe(canal="Canal onde enviar (padrão: canal de regras)")
 async def cmd_postar_regras(
     interaction: discord.Interaction,
     canal: discord.TextChannel | None = None,
@@ -3988,650 +3743,6 @@ async def cmd_imagem_feedback(
     )
     
 
-@bot.tree.command(
-    name="postarcupons",
-    description="Envia o embed decorado de COUPONS da Boo Tao Services",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(canal="Canal onde enviar (padrão: canal de cupons)")
-async def cmd_postar_cupons(
-    interaction: discord.Interaction,
-    canal: discord.TextChannel | None = None,
-):
-    destino = canal or (
-        interaction.guild.get_channel(ID_CANAL_CUPONS)
-        if interaction.guild
-        else None
-    )
-    if not isinstance(destino, discord.TextChannel):
-        await interaction.response.send_message(
-            "❌ Canal de cupons não encontrado.", ephemeral=True
-        )
-        return
-
-    await destino.send(embed=montar_embed_cupons_fixos())
-    await interaction.response.send_message(
-        f"✅ Embed de cupons enviado em {destino.mention}!", ephemeral=True
-    )
-
-
-@bot.tree.command(
-    name="cupomterca",
-    description="Solta agora um cupom aleatório de terça (5 a 10% OFF; exclui ao abrir ticket ou na segunda)",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(canal="Canal onde enviar (padrão: canal de cupons)")
-async def cmd_cupom_terca(
-    interaction: discord.Interaction,
-    canal: discord.TextChannel | None = None,
-):
-    destino = canal or (
-        interaction.guild.get_channel(ID_CANAL_CUPONS)
-        if interaction.guild
-        else None
-    )
-    if not isinstance(destino, discord.TextChannel):
-        await interaction.response.send_message(
-            "❌ Canal de cupons não encontrado.", ephemeral=True
-        )
-        return
-
-    desconto = await soltar_cupom_terca_agora(canal_destino=destino, forcar=True)
-    await interaction.response.send_message(
-        f"✅ Cupom de terça-feira de {desconto}% OFF postado em {destino.mention}!",
-        ephemeral=True,
-    )
-
-
-# ==============================================================================
-# 📋 TABELA DE VALORES (GENSHIN IMPACT — MANUAL & SCRIPT)
-# ==============================================================================
-
-
-def _fmt_brl_tabela(valor: float) -> str:
-    return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-
-
-def _calc_manual_redondo(valor_script: float) -> float:
-    return round(valor_script * 1.25)
-
-
-def _parse_emoji_botao(emoji_str: str):
-    match = re.match(r"^<(a?):([A-Za-z0-9_]+):(\d+)>$", emoji_str.strip())
-    if match:
-        return discord.PartialEmoji(
-            animated=bool(match.group(1)),
-            name=match.group(2),
-            id=int(match.group(3)),
-        )
-    return emoji_str
-
-
-def montar_embed_tabela_principal() -> discord.Embed:
-    embed = discord.Embed(
-        description=(
-            "**❜୧⠀﹒⠀<:__:1529714692522639440> ⠀﹒⠀TA__BELA__ ⠀﹒⠀`👒`१\n"
-            "<:__:1574458354225516666> ⠀﹒⠀⩇⠀﹒⠀DE VA__LORES__⠀﹒⠀爱\n"
-            "﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            "❜❜⠀﹒⠀<:__:1529714751586697406> ᰍ⠀﹒⠀＞＜⠀﹒⠀Aqui você encontra serviços com valores acessíveis, com duas opções de farm⠀﹑⠀꣑𓍢\n\n"
-            "<:__:1574458354225516666> ⠀﹒⠀⏒⏒⠀﹒⠀`🍒`᠀⠀﹒⠀O farm manual é o método que mais valorizamos, por ser seguro e sem riscos de banimento, embora tenha um prazo maior⠀﹒⠀▧१⠀﹒⠀<:__:1529714732477452348> ⠀⠀◞\n\n"
-            "𓄲⠀﹒⠀`🌂`१⠀﹒⠀Já o farm por script é mais rápido e acessível, porém apresenta riscos de banimento⠀﹒⠀✿९⠀﹒⠀<a:emoji_175:1571478800011894855> \n\n"
-            "⸺⠀﹒⠀❜<:__:1529714692522639440> ⠀﹒⠀Em caso de dúvidas sobre os métodos, consulte nosso canal de dúvidas⠀﹒⪩⪨\n"
-            "ㅤ⊂⊃ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  ⊂⊃\n"
-            "                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"
-        ),
-        color=COR_VERMELHO,
-    )
-    embed.set_image(url=IMAGEM_BANNER_PAINEL)
-    embed.set_footer(text="Boo Tao Services • Selecione uma modalidade abaixo")
-    return embed
-
-
-_SEP_TABELA = "﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒"
-_HDR_SECAO_TABELA = "✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀"
-_NOTA_TABELA = "-# 𓄲﹕⠀﹒⠀▧१⠀﹒⠀❜"
-_TITULOS_CATEGORIA_TABELA = {
-    "giros": "GIROS",
-    "exploracao": "EXPLORAÇÃO",
-    "endgames": "END GAMES",
-    "tcg": "TCG",
-    "coletaveis": "COLETÁVEIS",
-    "missoes": "MISSÕES",
-    "up": "UP GERAL",
-    "pesca": "PESCA",
-    "oculi": "OCULI & OUTROS",
-    "builds": "BUILDS",
-    "cuidados": "CUIDADOS",
-    "eventos": "EVENTOS",
-    "limiar": "LIMIAR",
-}
-
-
-def _titulo_espacado_tabela(texto: str) -> str:
-    palavras = []
-    for palavra in texto.split():
-        palavras.append(" ".join(f"`{c}`" for c in palavra))
-    return "⠀".join(palavras)
-
-
-def _linha_aviso_tabela(texto: str) -> str:
-    return f"*𓄲⠀﹒⠀⩇⩇⠀﹒⠀❜<a:roxo6:1574458364094713926> ⠀﹒⠀{texto}*"
-
-
-def _descricao_categoria_tabela(titulo_modo: str, categoria: str, corpo: str) -> str:
-    """Monta a categoria interna no mesmo modelo da tabela de Giros."""
-    corpo = corpo.replace("**", "")
-    linhas = [l.rstrip() for l in corpo.split("\n")]
-    qtd_secoes = sum(1 for l in linhas if l.startswith(_HDR_SECAO_TABELA))
-
-    saida: list[str] = []
-    avisos: list[str] = []
-    secao_atual = 0
-
-    for linha in linhas:
-        if not linha.strip():
-            continue
-
-        if linha.startswith(_HDR_SECAO_TABELA):
-            titulo = linha[len(_HDR_SECAO_TABELA):]
-            if qtd_secoes <= 1:
-                if "(" in titulo:  # ex.: TCG (Chamado Sagrado dos 7)
-                    saida.append("-# " + titulo[titulo.index("("):].replace("__", ""))
-                continue
-            if secao_atual > 0:
-                saida.append(_SEP_TABELA)
-            saida.append(f"❜❜⠀﹒⠀<:__:1529714692522639440> ⠀﹒⠀⪩⠀﹒⠀ {titulo}")
-            secao_atual += 1
-            continue
-
-        if linha.startswith("-# Só serão pegos os oculis"):
-            avisos.insert(0, "Aviso: Só pegamos oculis necessários para 100%.")
-            continue
-
-        if linha.startswith(_NOTA_TABELA):
-            avisos.append(linha[len(_NOTA_TABELA):])
-            continue
-
-        linha = re.sub(
-            r"⨳१﹒⠀(<a?:\w+:\d+>|`[^`]+`)⠀﹒",
-            r"⪩⠀﹒⠀\1 ⠀﹕",
-            linha,
-        )
-        saida.append(linha)
-
-    titulo_cat = _titulo_espacado_tabela(
-        _TITULOS_CATEGORIA_TABELA.get(categoria, categoria.upper())
-    )
-    partes = [
-        "**꣑𓍢⠀﹒⠀<:2_midias:1577712864720855121> ⠀﹒⠀`T` `A` `B` `E` `L` `A`⠀﹒⠀❜`𖹭`",
-        f"⸺⠀﹒⠀`⪩⪨`⠀﹒⠀{titulo_modo}⠀﹒⠀<:Lunnotar:1571007172035346533> ",
-        _SEP_TABELA,
-        f"爱⠀﹒⠀<:__:1574458354225516666> ⠀﹒⠀{titulo_cat}⠀﹒⠀＞",
-        *saida,
-        _SEP_TABELA,
-    ]
-    for aviso in avisos:
-        partes.append(_linha_aviso_tabela(aviso))
-    partes += [
-        "*`⚠️`꣑⠀﹒⠀⏒⏒⠀﹒⠀AVISO: Os valores podem sofrer alterações sem aviso prévio.*",
-        "ㅤ*𖹭ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  𖹭*",
-        "                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**",
-    ]
-    return "\n".join(partes)
-
-
-# (nome, valor, nota opcional)
-EXPLORACAO_SCRIPT: list[tuple[str, float, str | None]] = [
-    ("Mondstadt", 25.00, None),
-    ("Espinha do Dragão", 45.00, None),
-    ("Pico do Repouso", 20.00, None),
-    ("Liyue", 60.00, None),
-    ("Vale Chenyu", 60.00, None),
-    ("Despenhadeiro + Minas Subterrâneas", 45.00, None),
-    ("Inazuma", 70.00, None),
-    ("Enkanomiya", 55.00, None),
-    ("Sumeru — Floresta", 90.00, None),
-    ("Sumeru — Deserto", 95.00, None),
-    ("Fontaine", 90.00, None),
-    ("Mar Antigo", 55.00, None),
-    ("Natlan", 120.00, "inclui atocpan"),
-    ("Resort da Brisa", 55.00, None),
-    ("Montanha Sagrada", 55.00, None),
-    ("Nod-Krai", 120.00, None),
-    ("Templo do Espaço", 60.00, None),
-    ("Snezhnaya (7.2)", 100.00, None),
-    ("Lua Gelada", 58.00, None),
-]
-EXPLORACAO_SCRIPT_BUSSOLA: list[tuple[str, float, str | None]] = [
-    ("Lua Gelada", 60.00, None),
-    ("Templo do Espaço", 45.00, None),
-    ("Nod-Krai", 100.00, None),
-    ("Snezhnaya (7.2)", 100.00, None),
-]
-EXPLORACAO_MANUAL: list[tuple[str, float, str | None]] = [
-    ("Mondstadt", 45.00, None),
-    ("Espinha do Dragão", 60.00, None),
-    ("Pico do Repouso", 30.00, None),
-    ("Liyue", 78.00, None),
-    ("Vale Chenyu", 70.00, None),
-    ("Despenhadeiro + Minas Subterrâneas", 65.00, None),
-    ("Inazuma", 85.00, None),
-    ("Enkanomiya", 75.00, None),
-    ("Sumeru — Floresta", 105.00, None),
-    ("Sumeru — Deserto", 120.00, None),
-    ("Fontaine", 110.00, None),
-    ("Mar Antigo", 70.00, None),
-    ("Natlan", 138.00, "inclui atocpan"),
-    ("Resort da Brisa", 70.00, None),
-    ("Montanha Sagrada", 70.00, None),
-    ("Nod-Krai", 150.00, None),
-    ("Templo do Espaço", 60.00, None),
-    ("Snezhnaya (7.2)", 130.00, None),
-    ("Lua Gelada", 68.00, None),
-]
-EXPLORACAO_MANUAL_BUSSOLA: list[tuple[str, float, str | None]] = [
-    ("Lua Gelada", 55.00, None),
-    ("Templo do Espaço", 45.00, None),
-    ("Nod-Krai", 120.00, None),
-    ("Snezhnaya (7.2)", 118.00, None),
-]
-
-
-def _linhas_exploracao(itens: list[tuple[str, float, str | None]]) -> str:
-    linhas: list[str] = []
-    for nome, valor, nota in itens:
-        linhas.append(
-            f"⨳१﹒⠀<:binapray:1571007177941061663>⠀﹒{nome}: **{_fmt_brl_tabela(valor)}**"
-        )
-        if nota:
-            linhas.append(f"-# {nota}")
-    return "\n".join(linhas)
-
-
-def _corpo_exploracao(eh_manual: bool) -> str:
-    principal = EXPLORACAO_MANUAL if eh_manual else EXPLORACAO_SCRIPT
-    bussola = EXPLORACAO_MANUAL_BUSSOLA if eh_manual else EXPLORACAO_SCRIPT_BUSSOLA
-    return (
-        "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀EX__PLO__RA__ÇÃO__**\n"
-        "-# Só serão pegos os oculis necessários para dar 100%. Terá que pagar por fora para pegar todos.\n\n"
-        + _linhas_exploracao(principal)
-        + "\n\n**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀COM BÚS__SO__LA__**\n"
-        + _linhas_exploracao(bussola)
-    )
-
-
-def montar_embed_categoria_tabela(modo: str, categoria: str) -> discord.Embed:
-    eh_manual = modo == "manual"
-    titulo_modo = "MA__NUAL__" if eh_manual else "SC__RIPT__"
-    banner_modo = (
-        IMAGEM_BANNER_PEDIDO_MANUAL if eh_manual else IMAGEM_BANNER_PEDIDO_SCRIPT
-    )
-    aviso_rodape = (
-        "-# 𓄲﹕⠀﹒⠀▧१⠀﹒⠀❜MÉTODO MANUAL • SEM RISCO DE BAN."
-        if eh_manual
-        else "-# 𓄲﹕⠀﹒⠀▧१⠀﹒⠀❜MÉTODO SCRIPT • RÁPIDO E ACESSÍVEL (SUJEITO A RISCO)."
-    )
-
-    def v(valor_script: float) -> str:
-        val = _calc_manual_redondo(valor_script) if eh_manual else valor_script
-        return _fmt_brl_tabela(val)
-
-    cabecalho = (
-        f"`⨳`१⠀﹒⠀<:__:1574458354225516666> ⠀﹒⠀TA__BELA__ {titulo_modo}⠀﹒⠀⏒⏒\n"
-        f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-        f"❛❛⠀﹒⠀＞＜⠀﹒⠀GEN__SHIN__ IMP__ACT__\n"
-        f"{aviso_rodape}\n"
-    )
-
-    rodape_decorado = (
-        "\n-# Os valores podem sofrer alterações sem aviso prévio.\n"
-        "ㅤ𖹭ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  𖹭\n"
-        "                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀"
-    )
-
-    if categoria == "inicio":
-        descricao_inicio = (
-            f"**`⨳`१⠀﹒⠀<:__:1574458354225516666> ⠀﹒⠀TA__BELA__ {titulo_modo}⠀﹒⠀⏒⏒\n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:Primogem:1576781841392861246>⠀﹒Giros\n"
-            f"⩇⩇⠀﹒⠀▧१﹒⠀<:binapray:1571007177941061663>⠀﹒Exploração\n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒End Games\n"
-            f"⩇⩇⠀﹒⠀▧१﹒⠀`🃏`⠀﹒TCG\n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:roxo13:1574458359115948154>⠀﹒Coletáveis\n"
-            f"⩇⩇⠀﹒⠀▧१﹒⠀<:Archon_Quest:1559786324586790912>⠀﹒Missões\n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:__:1529714751586697406>⠀﹒Up Geral\n"
-            f"⩇⩇⠀﹒⠀▧१﹒⠀<:refino:1560884971487367170>⠀﹒Pesca\n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Oculi & Outros\n"
-            f"⩇⩇⠀﹒⠀▧१﹒⠀<:pontoroxo:1574885033054044410>⠀﹒Builds\n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:Fragile_resin:1559786322632245300>⠀﹒Cuidados \n"
-            f"⩇⩇⠀﹒⠀▧१﹒⠀<:Lunnotar:1571007172035346533>⠀﹒Eventos \n"
-            f"⩇⩇⠀﹒⠀⨳१﹒⠀<:BinaHeadpiece:1574885006260838520>⠀﹒Limiar \n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"⚘१⠀﹒⠀Clique nos botões abaixo para abrir os valores de cada categoria!\n"
-            f"-# *⩇⩇⠀﹒⠀꣑𓍢⠀﹑⠀ <:2_midias:1577712864720855121> ⠀﹒⠀Os valores podem sofrer alterações sem aviso prévio.*\n"
-            f"ㅤ*𖹭ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  𖹭*\n"
-            f"                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"
-        )
-        embed = discord.Embed(
-            description=descricao_inicio,
-            color=COR_VERMELHO,
-        )
-        embed.set_image(url=banner_modo)
-        embed.set_footer(
-            text=f"Boo Tao Services • Tabela {'Manual' if eh_manual else 'Script'}"
-        )
-        return embed
-
-    elif categoria == "giros":
-        pacotes_abaixo = PACOTES_GIROS[modo]["abaixo"]
-        pacotes_acima = PACOTES_GIROS[modo]["acima"]
-
-        linhas_abaixo = "\n".join(
-            f"⪩⠀﹒⠀<:Primogem:1576781841392861246> ⠀﹕{qtd} giros: {_fmt_brl_tabela(val)}"
-            for qtd, val in pacotes_abaixo.items()
-        )
-        linhas_acima = "\n".join(
-            f"⪩⠀﹒⠀<:Primogem:1576781841392861246> ⠀﹕{qtd} giros: {_fmt_brl_tabela(val)}"
-            for qtd, val in pacotes_acima.items()
-        )
-
-        descricao_giros = (
-            f"**꣑𓍢⠀﹒⠀<:2_midias:1577712864720855121> ⠀﹒⠀`T` `A` `B` `E` `L` `A`⠀﹒⠀❜`𖹭`\n"
-            f"⸺⠀﹒⠀`⪩⪨`⠀﹒⠀{titulo_modo}⠀﹒⠀<:Lunnotar:1571007172035346533> \n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"爱⠀﹒⠀<:__:1574458354225516666> ⠀﹒⠀`G` `I` `R` `O` `S`⠀﹒⠀＞\n"
-            f"❜❜⠀﹒⠀<:__:1529714692522639440> ⠀﹒⠀⪩⠀﹒⠀ EXP. BAIXA \n"
-            f"<:BinaHeadpiece:1574885006260838520>  ⠀﹒⠀`↷`⠀﹒⠀(Abaixo de 50%)\n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"{linhas_abaixo}\n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"❜❜⠀﹒⠀<:__:1529714692522639440> ⠀﹒⠀⪩⠀﹒⠀ EXP. ALTA \n"
-            f"<:BinaHeadpiece:1574885006260838520>  ⠀﹒⠀`↷`⠀﹒⠀(Acima de 50%)\n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"{linhas_acima}\n"
-            f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
-            f"*`⚠️`꣑⠀﹒⠀⏒⏒⠀﹒⠀AVISO: Os valores podem sofrer alterações sem aviso prévio.*\n"
-            f"ㅤ*𖹭ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  𖹭*\n"
-            f"                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"
-        )
-        embed = discord.Embed(
-            description=descricao_giros,
-            color=COR_VERMELHO,
-        )
-        embed.set_image(url=banner_modo)
-        embed.set_footer(
-            text=f"Boo Tao Services • Tabela {'Manual' if eh_manual else 'Script'}"
-        )
-        return embed
-
-    elif categoria == "exploracao":
-        corpo = _corpo_exploracao(eh_manual)
-
-    elif categoria == "endgames":
-        if eh_manual:
-            corpo = (
-                "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀AB__IS__MO**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Por sala: **{v(4.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Andares 9 a 12: **{v(15.00)}**\n\n"
-                "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀TE__AT__RO**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Fácil: **{_fmt_brl_tabela(5.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Normal: **{_fmt_brl_tabela(10.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Difícil: **{_fmt_brl_tabela(15.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Visionário: **{_fmt_brl_tabela(25.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Lunar: **{_fmt_brl_tabela(28.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Rastro: **{_fmt_brl_tabela(10.00)}**\n\n"
-                "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CON__FRON__TO**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Difícil: **{_fmt_brl_tabela(10.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Malefício: **{_fmt_brl_tabela(15.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Destemido: **{_fmt_brl_tabela(25.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Skins de Arma: **{_fmt_brl_tabela(35.00)}**"
-            )
-        else:
-            corpo = (
-                "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀AB__IS__MO**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Por sala: **{v(4.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Andares 9 a 12: **{v(15.00)}**\n\n"
-                "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀TE__AT__RO**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Fácil: **{v(4.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Normal: **{v(7.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Difícil: **{v(10.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Visionário: **{v(15.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Lunar: **{v(18.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Rastro: **{v(4.00)}**\n\n"
-                "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CON__FRON__TO**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Difícil: **{v(8.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Malefício: **{v(10.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Destemido: **{v(15.00)}**\n"
-                f"⨳१﹒⠀<:0001_cute:1574605314127433849>⠀﹒Skins de Arma: **{v(15.00)}**"
-            )
-
-    elif categoria == "tcg":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀TCG (CHA__MA__DO SA__GRA__DO DOS 7)**\n"
-            f"⨳१﹒⠀`🃏`⠀﹒1 ao 10: **{_fmt_brl_tabela(35.00)}**\n"
-            f"⨳१﹒⠀`🃏`⠀﹒4 ao 10: **{_fmt_brl_tabela(20.00)}**\n"
-            f"⨳१﹒⠀`🃏`⠀﹒6 ao 10: **{_fmt_brl_tabela(18.00)}**\n"
-            f"⨳१﹒⠀`🃏`⠀﹒8 ao 10: **{_fmt_brl_tabela(12.00)}**\n"
-            f"⨳१﹒⠀`🃏`⠀﹒9 ao 10: **{_fmt_brl_tabela(10.00)}**\n\n"
-            "-# 𓄲﹕⠀﹒⠀▧१⠀﹒⠀❜Observação: Os valores do TCG são os mesmos no Manual e no Script."
-        )
-
-    elif categoria == "coletaveis":
-        unid_minerio = (
-            _fmt_brl_tabela(round(0.30 * 1.25, 2))
-            if eh_manual
-            else _fmt_brl_tabela(0.30)
-        )
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CO__LE__TÁ__VEIS__\n"
-            f"⨳१﹒⠀<:roxo13:1574458359115948154>⠀﹒250x Madeiras: **{v(7.50)}**\n"
-            f"⨳१﹒⠀<:roxo13:1574458359115948154>⠀﹒168x Especiarias: **{v(10.80)}**\n"
-            f"⨳१﹒⠀<:roxo13:1574458359115948154>⠀﹒50x Minerais: **{v(10.00)}**\n"
-            f"⨳१﹒⠀<:roxo13:1574458359115948154>⠀﹒Unidade de minério (completa): **{unid_minerio}**"
-        )
-
-    elif categoria == "missoes":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀MIS__SÕ__ES__\n"
-            f"⨳१﹒⠀<:Archon_Quest:1559786324586790912>⠀﹒Missão de Mundo: **{v(7.00)}** por ato\n"
-            f"⨳१﹒⠀<:Archon_Quest:1559786324586790912>⠀﹒Missão de Arconte: **{v(8.50)}** por ato\n"
-            f"⨳१﹒⠀<:Archon_Quest:1559786324586790912>⠀﹒Missão Pequena: **{v(6.00)}**\n"
-            f"⨳१﹒⠀<:Archon_Quest:1559786324586790912>⠀﹒Missão de Encontro: **{v(12.50)}** todos os atos\n"
-            f"⨳१﹒⠀<:Archon_Quest:1559786324586790912>⠀﹒Missão Lendária: **{v(15.00)}** completa"
-        )
-
-    elif categoria == "up":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀PER__SO__NA__GEM__\n"
-            f"⨳१﹒⠀<:__:1529714751586697406>⠀﹒Ascensão de Personagem: **{v(4.50)}** por ascensão\n"
-            f"⨳१﹒⠀<:__:1529714751586697406>⠀﹒Personagem Completo: **{v(25.00)}**\n\n"
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀AR__MA__\n"
-            f"⨳१﹒⠀<:__:1529714751586697406>⠀﹒Ascensão de Arma: **{v(4.00)}** por ascensão\n"
-            f"⨳१﹒⠀<:__:1529714751586697406>⠀﹒Arma Completa: **{v(20.00)}**\n\n"
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀TA__LEN__TOS__\n"
-            f"⨳१﹒⠀<:__:1529714751586697406>⠀﹒1 Talento até lvl 10: **{v(12.50)}**\n"
-            f"⨳१﹒⠀<:__:1529714751586697406>⠀﹒3 Talentos até lvl 10: **{v(28.00)}**"
-        )
-
-    elif categoria == "pesca":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀VA__LO__RES DA PES__CA__\n"
-            f"⨳१﹒⠀<:refino:1560884971487367170>⠀﹒Fisgada: **{v(20.00)}**\n"
-            f"⨳१﹒⠀<:refino:1560884971487367170>⠀﹒Cada Refino (Fisgada): **{v(3.50)}**\n"
-            f"⨳१﹒⠀<:refino:1560884971487367170>⠀﹒Cano PVC: **{v(28.00)}**\n"
-            f"⨳१﹒⠀<:refino:1560884971487367170>⠀﹒Cada Refino (Cano PVC): **{v(3.50)}**"
-        )
-
-    elif categoria == "oculi":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀OC__U__LI\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Anemoculus: **{v(20.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Geoculus: **{v(30.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Electroculus: **{v(40.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Dendroculus: **{v(50.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Hydroculus: **{v(50.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Pyroculus: **{v(50.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Lunaroculus: **{v(65.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Cryoculus (7.2): **{v(55.00)}**\n\n"
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀OU__TROS__\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Crimson: **{v(18.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Diárias Crimson (por semana): **{v(6.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Espato Lumen: **{v(25.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Carpas Espirituais: **{v(25.00)}**\n"
-            f"⨳१﹒⠀<:Lunoculus:1576773362045165698>⠀﹒Plumas de Luz Purificadora: **{v(25.00)}**"
-        )
-
-    elif categoria == "cuidados":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CUI__DA__DOS__\n"
-            f"⨳१﹒⠀<:Fragile_resin:1559786322632245300>⠀﹒7 dias: **{_fmt_brl_tabela(14.00)}**\n"
-            f"⨳१﹒⠀<:Fragile_resin:1559786322632245300>⠀﹒15 dias: **{_fmt_brl_tabela(20.00)}**\n"
-            f"⨳१﹒⠀<:Fragile_resin:1559786322632245300>⠀﹒30 dias: **{_fmt_brl_tabela(35.00)}**\n"
-            f"⨳१﹒⠀<:Fragile_resin:1559786322632245300>⠀﹒60 dias: **{_fmt_brl_tabela(68.00)}**"
-        )
-
-    elif categoria == "eventos":
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀EV__EN__TOS__\n"
-            f"⨳१﹒⠀<:Lunnotar:1571007172035346533>⠀﹒Evento Principal: **{_fmt_brl_tabela(18.00)}**\n"
-            f"⨳१﹒⠀<:Lunnotar:1571007172035346533>⠀﹒Evento Pequeno: **{_fmt_brl_tabela(12.00)}**\n"
-            f"⨳१﹒⠀<:Lunnotar:1571007172035346533>⠀﹒Evento de Música: **{_fmt_brl_tabela(8.00)}**\n"
-            f"⨳१﹒⠀<:Lunnotar:1571007172035346533>⠀﹒Evento de Gema do Miliastra: **{_fmt_brl_tabela(8.00)}**"
-        )
-
-    elif categoria == "limiar":
-        valor_portal = 7.00 if eh_manual else 4.00
-        valor_9_portais = valor_portal * 9
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀LI__MI__AR__\n"
-            f"⨳१﹒⠀<:BinaHeadpiece:1574885006260838520>⠀﹒Cada Portal: **{_fmt_brl_tabela(valor_portal)}**\n"
-            f"⨳१﹒⠀<:BinaHeadpiece:1574885006260838520>⠀﹒9 Portais: **{_fmt_brl_tabela(valor_9_portais)}**"
-        )
-
-    else:  # builds
-        taxa_resina = _fmt_brl_tabela(8.00) if eh_manual else v(8.00)
-        val_normal = _fmt_brl_tabela(10.00) if eh_manual else v(10.00)
-        val_mediana = _fmt_brl_tabela(18.00) if eh_manual else v(18.00)
-        val_excelente = _fmt_brl_tabela(25.00) if eh_manual else v(25.00)
-        corpo = (
-            "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀BU__IL__DS__\n"
-            "-# Lembrando que são apenas 4 peças e 1 coringa.\n"
-            f"-# Caso a conta não tenha resinas, será cobrada uma taxa adicional de {taxa_resina}.\n\n"
-            f"⨳१﹒⠀<:pontoroxo:1574885033054044410>⠀﹒**Normal:** **{val_normal}**\n"
-            "-# Apenas 4 peças com status principais, sub status aleatórios.\n"
-            f"⨳१﹒⠀<:pontoroxo:1574885033054044410>⠀﹒**Mediana:** **{val_mediana}**\n"
-            f"⨳१﹒⠀<:pontoroxo:1574885033054044410>⠀﹒**Excelente:** **{val_excelente}**"
-        )
-
-    embed = discord.Embed(
-        description=_descricao_categoria_tabela(titulo_modo, categoria, corpo),
-        color=COR_VERMELHO,
-    )
-    embed.set_image(url=banner_modo)
-    embed.set_footer(
-        text=f"Boo Tao Services • Tabela {'Manual' if eh_manual else 'Script'}"
-    )
-    return embed
-
-
-class CategoriasTabelaView(discord.ui.View):
-    def __init__(self, modo: str):
-        super().__init__(timeout=600)
-        self.modo = modo
-
-        categorias = [
-            ("giros", "Giros", "<:Primogem:1576781841392861246>"),
-            ("exploracao", "Exploração", "<:h_ss_pink7:1574458372235862270>"),
-            ("endgames", "End Games", "<:0001_cute:1574605314127433849>"),
-            ("tcg", "TCG", "🃏"),
-            ("coletaveis", "Coletáveis", "<:roxo13:1574458359115948154>"),
-            ("missoes", "Missões", "<:Archon_Quest:1559786324586790912>"),
-            ("up", "Up Geral", "<:__:1529714751586697406>"),
-            ("pesca", "Pesca", "<:refino:1560884971487367170>"),
-            ("oculi", "Oculi & Outros", "<:Lunoculus:1576773362045165698>"),
-            ("builds", "Builds", "<:pontoroxo:1574885033054044410>"),
-            ("cuidados", "Cuidados", "<:Fragile_resin:1559786322632245300>"),
-            ("eventos", "Eventos", "<:Lunnotar:1571007172035346533>"),
-            ("limiar", "Limiar", "<:BinaHeadpiece:1574885006260838520>"),
-        ]
-
-        for cat_id, label, emoji in categorias:
-            botao = discord.ui.Button(
-                label=f"१⠀﹒⠀{label}⠀﹒⠀⨳",
-                emoji=_parse_emoji_botao(emoji),
-                style=discord.ButtonStyle.secondary,
-            )
-            botao.callback = self._criar_callback(cat_id)
-            self.add_item(botao)
-
-    def _criar_callback(self, cat_id: str):
-        async def callback(interaction: discord.Interaction):
-            embed = montar_embed_categoria_tabela(self.modo, cat_id)
-            await interaction.response.edit_message(embed=embed, view=self)
-
-        return callback
-
-
-class TabelaValoresPrincipalView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(
-        label="१⠀﹒⠀Script⠀﹒⠀⨳ᰍ",
-        emoji="<:emoji_170:1570990477874831492>",
-        style=discord.ButtonStyle.secondary,
-        custom_id="damselette_tabela_btn_script",
-    )
-    async def btn_script(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        embed = montar_embed_categoria_tabela("script", "inicio")
-        await interaction.response.send_message(
-            embed=embed, view=CategoriasTabelaView("script"), ephemeral=True
-        )
-
-    @discord.ui.button(
-        label="१⠀﹒⠀Manual⠀﹒⠀⨳ᰍ",
-        emoji="<:__:1529714751586697406>",
-        style=discord.ButtonStyle.secondary,
-        custom_id="damselette_tabela_btn_manual",
-    )
-    async def btn_manual(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        embed = montar_embed_categoria_tabela("manual", "inicio")
-        await interaction.response.send_message(
-            embed=embed, view=CategoriasTabelaView("manual"), ephemeral=True
-        )
-
-
-@bot.tree.command(
-    name="tabelavalores",
-    description="Envia a Tabela de Valores com botões de Script e Manual",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(canal="Canal onde enviar (padrão: canal atual)")
-async def cmd_tabela_valores(
-    interaction: discord.Interaction,
-    canal: discord.TextChannel | None = None,
-):
-    destino = canal or interaction.channel
-    if not isinstance(destino, discord.abc.Messageable):
-        await interaction.response.send_message(
-            "❌ Canal inválido para enviar a tabela.", ephemeral=True
-        )
-        return
-
-    await destino.send(
-        embed=montar_embed_tabela_principal(),
-        view=TabelaValoresPrincipalView(),
-    )
-    mencao = destino.mention if hasattr(destino, "mention") else "o canal"
-    await interaction.response.send_message(
-        f"✅ Tabela de valores enviada em {mencao}!", ephemeral=True
-    )
-# ==============================================================================
-
 # ==============================================================================
 # 🎫 PAINEL & FORMULÁRIO DE SUPORTE (IGUAL À IMAGEM + EMBED PERSONALIZADO)
 # ==============================================================================
@@ -4732,7 +3843,6 @@ async def _criar_canal_ticket_suporte(
 
     if isinstance(interaction.user, discord.Member):
         await registrar_abertura_ticket_mensal(interaction.user, canal_ticket)
-    await excluir_cupom_terca_ativo("ticket aberto por cliente")
 
     embed_suporte = discord.Embed(
         description=modelo_texto_2(
@@ -6093,7 +5203,6 @@ CONFIG_ITENS: dict[str, tuple[str, ...]] = {
     "canal_pedidos_finalizados": ("ID_CANAL_ENTREGAS",),
     "canal_boost": ("ID_CANAL_BOOST",),
     "canal_regras": ("ID_CANAL_REGRAS_SERVIDOR",),
-    "canal_termos": ("ID_CANAL_TERMOS", "ID_CANAL_TERMOS_CLIENTE"),
     "canal_ticket": ("ID_CATEGORIA_TICKETS",),
     "canal_feedback": ("ID_CANAL_FEEDBACK",),
     "canal_demanda": ("ID_CANAL_VOZ_DEMANDA",),
@@ -6113,7 +5222,6 @@ CONFIG_ROTULOS: dict[str, str] = {
     "canal_pedidos_finalizados": "Canal de pedidos finalizados",
     "canal_boost": "Canal de boost",
     "canal_regras": "Canal de regras",
-    "canal_termos": "Canal de termos",
     "canal_ticket": "Categoria dos tickets",
     "canal_feedback": "Canal de feedback",
     "canal_demanda": "Canal de demanda",
@@ -6198,10 +5306,6 @@ def mencao_canal(canal_id: int, fallback: str) -> str:
     return f"<#{canal_id}>" if canal_id else fallback
 
 
-def mencao_termos() -> str:
-    return mencao_canal(ID_CANAL_TERMOS, "o canal de termos")
-
-
 def _fabricar_comando_config(
     nome: str,
     descricao: str,
@@ -6284,8 +5388,6 @@ for _args in (
      "Canal de pedidos finalizados"),
     ("definir_canal_regras", "Define o canal de regras", "canal_regras",
      _CANAL_TEXTO, "canal", "Canal de regras", "Canal de regras"),
-    ("definir_canal_termos", "Define o canal de termos", "canal_termos",
-     _CANAL_TEXTO, "canal", "Canal de termos", "Canal de termos"),
     ("definir_canal_ticket", "Define a categoria onde os tickets são abertos", "canal_ticket",
      _CATEGORIA, "categoria", "Categoria dos tickets", "Categoria dos tickets"),
     ("definir_canal_feedback", "Define o canal de feedback", "canal_feedback",
@@ -6532,7 +5634,6 @@ def montar_embed_welcome(guild: discord.Guild) -> discord.Embed:
         for rotulo, canal_id in (
             ("Cores", ID_CANAL_CORES),
             ("Regras", ID_CANAL_REGRAS_SERVIDOR),
-            ("Termos", ID_CANAL_TERMOS),
             ("Serviços", ID_CANAL_SERVICOS),
         )
     )
@@ -7305,7 +6406,7 @@ def _emoji_eh_assumir(emoji) -> bool:
 # 🖼️ IMAGENS / BANNERS (/definir_imagem, /remover_imagem)
 # ==============================================================================
 IMAGENS_CONFIG: dict[str, tuple[str, str]] = {
-    "painel_ticket": ("IMAGEM_BANNER_PAINEL", "Painel de ticket / tabela de valores"),
+    "painel_ticket": ("IMAGEM_BANNER_PAINEL", "Painel de ticket"),
     "suporte": ("IMAGEM_BANNER_SUPORTE", "Painel de suporte"),
     "parceria": ("IMAGEM_BANNER_PARCERIA", "Parcerias"),
     "login": ("IMAGEM_BANNER_LOGIN", "Ficha de login"),
@@ -7317,9 +6418,7 @@ IMAGENS_CONFIG: dict[str, tuple[str, str]] = {
     "feedback_galeria": ("IMAGEM_BANNER_FEEDBACK_GALERIA", "Feedbacks (galeria e 5 estrelas)"),
     "pedido_script": ("IMAGEM_BANNER_PEDIDO_SCRIPT", "Pedido script"),
     "pedido_manual": ("IMAGEM_BANNER_PEDIDO_MANUAL", "Pedido manual"),
-    "termos": ("IMAGEM_BANNER_TERMOS_FARM", "Termos"),
     "regras_servidor": ("IMAGEM_BANNER_REGRAS_SERVIDOR", "Regras do servidor"),
-    "cupons": ("IMAGEM_BANNER_CUPONS", "Cupons"),
 }
 
 _OPCOES_IMAGEM = [
