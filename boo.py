@@ -4700,10 +4700,50 @@ async def listar_paineis_cores() -> list[tuple[int, int]]:
         return [(r[0], r[1]) for r in await cur.fetchall()]
 
 
+def _cargo_existe_em_algum_servidor(cargo_id: int) -> bool:
+    return any(g.get_role(cargo_id) is not None for g in bot.guilds)
+
+
+async def limpar_cores_orfas() -> int:
+    """Remove do painel as cores cujo cargo não existe mais (apagado manualmente)."""
+    if not bot.guilds:
+        return 0  # cache ainda não carregou: não arrisca apagar nada
+    removidas = 0
+    for cargo_id, _ in list(CARGOS_CORES):
+        if not _cargo_existe_em_algum_servidor(cargo_id):
+            await remover_cor_db(cargo_id)
+            removidas += 1
+    return removidas
+
+
+@bot.listen("on_guild_role_delete")
+async def _cor_cargo_apagado(role: discord.Role):
+    if any(cid == role.id for cid, _ in CARGOS_CORES):
+        await remover_cor_db(role.id)
+        await atualizar_paineis_cores()
+
+
+_cores_limpas_no_inicio = False
+
+
+@bot.listen("on_ready")
+async def _limpar_cores_ao_ligar():
+    global _cores_limpas_no_inicio
+    if _cores_limpas_no_inicio:
+        return
+    _cores_limpas_no_inicio = True
+    try:
+        if await limpar_cores_orfas():
+            await atualizar_paineis_cores()
+    except Exception as e:
+        print(f"[Cores] Erro ao limpar cores órfãs: {e}")
+
+
 async def atualizar_paineis_cores() -> tuple[int, int]:
     """Re-edita todos os painéis de cores salvos. Retorna (atualizados, falhas)."""
     ok = 0
     falhas = 0
+    await limpar_cores_orfas()  # tira do painel cargos que foram apagados à mão
     for message_id, channel_id in await listar_paineis_cores():
         try:
             canal = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
