@@ -1531,7 +1531,8 @@ class BooTaoBot(commands.Bot):
         if not atualizar_contador.is_running():
             atualizar_contador.start()
         self.tree.interaction_check = checar_permissao_global
-        await self.tree.sync()
+        cmds = await self.tree.sync()
+        print(f"[Boo Tao] VERSÃO v8 · {len(cmds)} comandos sincronizados · limpar_cores={'limpar_cores' in [c.name for c in cmds]}")
 
 
 bot = BooTaoBot()
