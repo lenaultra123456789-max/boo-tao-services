@@ -21,6 +21,7 @@ import random
 import re
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
 from urllib.parse import quote
 
@@ -84,6 +85,30 @@ def contexto(guild=None, membro=None, alvo=None) -> dict:
 
 def preencher(texto, ctx: dict) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: ctx.get(m.group(1), m.group(0)), str(texto or ""))
+
+
+# ==============================================================================
+# Textos: cada texto do bot passa por TX(), que usa o que foi escrito no site
+# ==============================================================================
+_TEXTOS: dict[str, str] = {}
+_LIMITES = {"titulo": 256, "descricao": 4096, "rodape": 2048, "autor": 256, "campo_nome": 256, "campo_valor": 1024,
+            "botao": 80, "opcao": 100, "opcao_desc": 100, "placeholder": 150, "campo": 45, "dica": 100, "janela": 45,
+            "resposta": 2000, "cor": 7, "comando": 100}
+# partes que podem ficar em branco; nas outras o Discord recusaria a mensagem
+_PODE_VAZIO = {"titulo", "rodape", "autor", "dica"}
+
+
+def TX(chave: str, original, **variaveis):
+    """Texto editável: devolve o do site, com as {variáveis} preenchidas, ou o original."""
+    novo = _TEXTOS.get(chave)
+    if novo is None:
+        return original
+    return preencher(novo, {k: str(v) for k, v in variaveis.items()})[:_LIMITES.get(chave.split(":")[1], 2000)]
+
+
+def TXC(chave: str, original):
+    novo = _TEXTOS.get(chave)
+    return _cor(novo) if novo else original
 
 
 def mencoes(msg: dict, everyone: bool = False) -> discord.AllowedMentions:
@@ -310,8 +335,12 @@ class Cantinho:
     """
 
     def __init__(self, bot, g: dict, campos: list, *, padroes=None, guild_padrao="",
-                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, extra=None):
+                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, extra=None,
+                 textos=(), listas=(), formulario=None):
         self.bot, self.g, self.campos = bot, g, campos
+        self.textos, self.listas, self.form_padrao = textos, listas, formulario or {}
+        self._cat, self._originais, self._desc_original, self._listas_orig = None, {}, {}, {}
+        self._descricoes_mudaram = False
         self.padroes_fn = padroes or (lambda guild: {})
         self.guild_padrao = guild_padrao
         self.abrir_ticket, self.abrir_suporte = abrir_ticket, abrir_suporte
@@ -381,6 +410,8 @@ class Cantinho:
         return g or (self.bot.guilds[0] if self.bot.guilds and not self.guild_id() else None)
 
     def aplicar(self):
+        self._aplicar_textos()
+        self._aplicar_listas()
         valores = self.secao("campos")
         for c in self.campos:
             if c["chave"] not in valores:
@@ -445,7 +476,10 @@ class Cantinho:
                 info["padroes"] = self.padroes_fn(g)
             except Exception as e:
                 print(f"[Cantinho] Modelos do bot: {e}")
-            info.setdefault("padroes", {})["login"] = LOGIN_PADRAO
+            info.setdefault("padroes", {}).update(login=LOGIN_PADRAO, formulario=self.form_padrao)
+            if self._cat is None:
+                self._cat = self._catalogo()
+            info |= {"textos": self._cat, "listas": self._listas_info()}
         return info
 
     # ---- conversa com o site
@@ -473,6 +507,9 @@ class Cantinho:
                     ARQ_CACHE.write_text(json.dumps({"cfg": self.cfg, "versao": self.versao}, ensure_ascii=False),
                                          "utf-8")
                     self.aplicar()
+                    self._cat = None  # os textos originais citam cargos escolhidos no site
+                    if self._descricoes_mudaram:
+                        await self.bot.tree.sync()
                     await self._atualizar_comandos()
                 for a in r.get("acoes") or []:
                     self._resultados.append(await self._executar_pedido(a))
@@ -529,6 +566,134 @@ class Cantinho:
     def ficha_login(self) -> dict:
         salvo = self.secao("login")
         return salvo if salvo.get("perguntas") else LOGIN_PADRAO
+
+    # ---- textos do bot
+    def _aplicar_textos(self):
+        _TEXTOS.clear()
+        salvos = self.secao("textos")
+        validos = {t["k"]: t for t in self.textos}
+        _TEXTOS.update({k: v for k, v in salvos.items() if k in validos and isinstance(v, str)})
+        # rótulos que o discord.py lê quando a classe é criada, por isso são trocados nela mesma
+        for k, t in validos.items():
+            if not t.get("alvo"):
+                continue
+            classe, membro, atributo = t["alvo"]
+            dono = self.g.get(classe)
+            if dono is None:
+                continue
+            m = getattr(dono, membro, None) if membro else dono
+            guarda = getattr(m, "__discord_ui_model_kwargs__", None)
+            valor = _TEXTOS.get(k)
+            if k not in self._originais:
+                if valor is None:
+                    continue
+                self._originais[k] = guarda[atributo] if guarda is not None else getattr(m, atributo)
+            valor = self._originais[k] if valor is None else valor
+            if guarda is not None:
+                guarda[atributo] = valor
+            else:
+                setattr(m, atributo, valor or None)
+        self._descricoes_mudaram = False
+        for c in self.bot.tree.get_commands():
+            if not isinstance(c, app_commands.Command):
+                continue
+            self._desc_original.setdefault(c.name, c.description)
+            nova = (salvos.get(f"cmd:comando:{c.name}") or self._desc_original[c.name])[:100]
+            if c.description != nova:
+                c.description = nova
+                self._descricoes_mudaram = True
+
+    def _catalogo(self) -> list[dict]:
+        """Textos originais para o site mostrar, com as constantes do bot já preenchidas."""
+        lista = []
+        for t in self.textos:
+            try:
+                original = eval(t["x"], self.g)  # expressão gerada junto com o código do bot, não vem do site
+            except Exception as e:
+                print(f"[Cantinho] Texto {t['k']}: {erro_legivel(e)}")
+                continue
+            if t["p"] == "cor":
+                original = f"#{int(original):06x}"
+            if isinstance(original, str):
+                lista.append({k: t[k] for k in ("k", "g", "p", "e", "v", "painel") if k in t}
+                             | {"t": original, "m": _LIMITES.get(t["p"], 2000)})
+        for c in self.bot.tree.get_commands():
+            if isinstance(c, app_commands.Command):
+                lista.append({"k": f"cmd:comando:{c.name}", "g": f"/{c.name}", "p": "comando", "e": 0, "v": [],
+                              "t": self._desc_original.get(c.name, c.description), "m": 100})
+        return lista
+
+    # ---- preços e outras listas
+    def _aplicar_listas(self):
+        salvos = self.secao("listas")
+        for l in self.listas:
+            ch, tipo = l["chave"], l["tipo"]
+            if ch not in self._listas_orig:
+                alvo = l["alvo"] if "alvo" in l else self.g[l["var"]]
+                self._listas_orig[ch] = alvo.copy() if isinstance(alvo, (dict, list)) else alvo
+            v = salvos.get(ch)
+            orig = self._listas_orig[ch]
+            if tipo == "precos":
+                l["alvo"].clear()
+                l["alvo"].update({int(a): float(b) for a, b in v} if v else orig)
+            elif tipo == "regioes":
+                l["alvo"][:] = [(str(a), float(b), n or None) for a, b, n in v] if v else orig
+            elif tipo == "numeros":
+                self.g[l["var"]] = tuple(int(x) for x in v) if v else orig
+            else:
+                self.g[l["var"]] = v if v else orig
+
+    def _listas_info(self) -> list[dict]:
+        saida = []
+        for l in self.listas:
+            o = self._listas_orig.get(l["chave"])
+            if isinstance(o, dict):
+                o = [[a, b] for a, b in o.items()]
+            elif isinstance(o, (list, tuple)):
+                o = [list(x) if isinstance(x, tuple) else x for x in o]
+            saida.append({k: l[k] for k in ("chave", "rotulo", "tipo")} | {"v": o})
+        return saida
+
+    # ---- formulário e canal do ticket
+    def formulario(self) -> dict:
+        salvo = self.secao("formulario")
+        return self.form_padrao | {k: v for k, v in salvo.items() if v}
+
+    def opcoes(self, qual: str) -> list[discord.SelectOption]:
+        return [discord.SelectOption(label=o["nome"][:100], description=(o.get("descricao") or "")[:100] or None,
+                                     emoji=_emoji(o.get("emoji"))) for o in self.formulario()[qual][:25]]
+
+    def linhas_ticket(self, form: dict, valores: list[str]) -> list[str]:
+        linha = form.get("linha") or self.form_padrao["linha"]
+        return [preencher(linha, {"n": f"{n:02d}", "pergunta": p["nome"], "resposta": v or "não informado"})
+                for n, (p, v) in enumerate(zip(form["perguntas"], valores), 1)]
+
+    def conferir_ticket(self, embed: discord.Embed, form: dict, valores: list[str]):
+        """Se o texto da abertura foi editado e ficou sem alguma resposta, ela entra como campo."""
+        texto = embed.description or ""
+        for p, v in zip(form["perguntas"], valores):
+            if v and v not in texto:
+                embed.add_field(name=p["nome"][:256], value=v[:1024], inline=False)
+
+    def nome_ticket(self, qual: str, user, **v) -> str:
+        form = self.formulario()
+        base = _int(form.get("numero")) or 1
+        with _db() as c:
+            c.execute("CREATE TABLE IF NOT EXISTS contador (id INTEGER PRIMARY KEY, base INTEGER, n INTEGER)")
+            l = c.execute("SELECT base, n FROM contador WHERE id = 1").fetchone()
+            # mudou o número inicial no site: recomeça dele
+            numero = l[1] + 1 if l and l[0] == base else base
+            c.execute("INSERT OR REPLACE INTO contador VALUES (1, ?, ?)", (base, numero))
+        sem_acento = lambda t: unicodedata.normalize("NFKD", str(t)).encode("ascii", "ignore").decode()
+        limpo = lambda t: re.sub(r"[^a-z0-9]+", "-", sem_acento(t).lower()).strip("-")
+        ctx = {"numero": str(numero), "user": user.name} | {k: limpo(x) or "pedido" for k, x in v.items()}
+        nome = preencher(form.get(qual) or self.form_padrao[qual], ctx)
+        nome = re.sub(r"-{2,}", "-", re.sub(r"[\s#]+", "-", nome)).strip("-")[:100]
+        return nome or f"ticket-{numero}"
+
+    def eh_ticket(self, canal) -> bool:
+        return ("Ticket de " in (getattr(canal, "topic", None) or "")
+                or canal.name.startswith(("ticket-", "🪻・", "🍒・", "🦋・", "✅-")))
 
     def mensagem(self, msg: dict, extra: dict, guild, membro, arquivo: str = "") -> dict:
         """Mensagem editável no site usada por um comando. arquivo = nome da imagem anexada, que vai dentro dela."""

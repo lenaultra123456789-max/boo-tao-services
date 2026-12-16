@@ -20,7 +20,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from transcript_html import gerar_transcript_html
-from cantinho import Cantinho, embed_para_msg, embeds_ficha
+from cantinho import Cantinho, TX, TXC, embed_para_msg, embeds_ficha
 
 # ==============================================================================
 # 🎨 PADRÃO VISUAL — BOO TAO SERVICES (TUDO VERMELHO) + MODELOS DE TEXTO
@@ -198,9 +198,9 @@ async def checar_permissao_global(interaction: discord.Interaction) -> bool:
     # Mensagem de bloqueio personalizada
     if not interaction.response.is_done():
         if nome_comando in COMANDOS_FARMS:
-            aviso = "❌ Apenas **Farms** e a **equipe** podem usar `/feedback`."
+            aviso = TX("checar_permissao_global:resposta:b6088804", "❌ Apenas **Farms** e a **equipe** podem usar `/feedback`.")
         else:
-            aviso = "❌ Apenas a **dona** e a **equipe** podem usar este comando."
+            aviso = TX("checar_permissao_global:resposta:2d81fa18", "❌ Apenas a **dona** e a **equipe** podem usar este comando.")
         await interaction.response.send_message(aviso, ephemeral=True)
 
     return False
@@ -463,7 +463,7 @@ async def registrar_abertura_ticket_mensal(
                 await membro.add_roles(cargo, reason=f"Abriu {total_mes} tickets em {mes}")
                 if canal_aviso:
                     await canal_aviso.send(
-                        f"🍵 Parabéns {membro.mention}! Você abriu **{total_mes} tickets** em `{mes}` e recebeu o cargo **{cargo.name}** para descontos nos cupons de fidelidade!"
+                        TX("registrar_abertura_ticket_mensal:resposta:71cd7693", f"🍵 Parabéns {membro.mention}! Você abriu **{total_mes} tickets** em `{mes}` e recebeu o cargo **{cargo.name}** para descontos nos cupons de fidelidade!", membro=membro.mention, total_mes=total_mes, mes=mes, nome_do_cargo=cargo.name)
                     )
             except discord.Forbidden:
                 print("Sem permissão para adicionar o cargo de fidelidade.")
@@ -483,14 +483,14 @@ class CargosFarmView(discord.ui.View):
     ):
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message(
-                "❌ Este botão só funciona dentro do servidor.", ephemeral=True
+                TX("CargosFarmView._alternar_cargo:resposta:d9ff57a2", "❌ Este botão só funciona dentro do servidor."), ephemeral=True
             )
             return
 
         cargo = interaction.guild.get_role(cargo_id)
         if not cargo:
             await interaction.response.send_message(
-                f"❌ Cargo de {nome_modalidade} não encontrado. Avise a administração!",
+                TX("CargosFarmView._alternar_cargo:resposta:7a5fbff4", f"❌ Cargo de {nome_modalidade} não encontrado. Avise a administração!", nome_modalidade=nome_modalidade),
                 ephemeral=True,
             )
             return
@@ -501,18 +501,18 @@ class CargosFarmView(discord.ui.View):
                     cargo, reason=f"Removeu cargo de Farm {nome_modalidade}"
                 )
                 await interaction.response.send_message(
-                    f"🗑️ Cargo {cargo.mention} removido!", ephemeral=True
+                    TX("CargosFarmView._alternar_cargo:resposta:2f7f1047", f"🗑️ Cargo {cargo.mention} removido!", cargo=cargo.mention), ephemeral=True
                 )
             else:
                 await interaction.user.add_roles(
                     cargo, reason=f"Assumiu cargo de Farm {nome_modalidade}"
                 )
                 await interaction.response.send_message(
-                    f"✅ Cargo {cargo.mention} adicionado com sucesso!", ephemeral=True
+                    TX("CargosFarmView._alternar_cargo:resposta:24bbb0f1", f"✅ Cargo {cargo.mention} adicionado com sucesso!", cargo=cargo.mention), ephemeral=True
                 )
         except discord.Forbidden:
             await interaction.response.send_message(
-                "❌ Não tenho permissão para gerenciar esse cargo. Verifique a hierarquia de cargos do bot!",
+                TX("CargosFarmView._alternar_cargo:resposta:ddd4c0af", "❌ Não tenho permissão para gerenciar esse cargo. Verifique a hierarquia de cargos do bot!"),
                 ephemeral=True,
             )
 
@@ -555,12 +555,12 @@ def montar_embeds_regras_servidor() -> list[discord.Embed]:
     embed_topo = discord.Embed(description=texto_placeholder_1("REGRAS", "SERVIDOR"))
     embed_regras = discord.Embed(description=texto_placeholder_2("REGRAS", "GERAIS"))
     embed_regras.set_image(url=IMAGEM_BANNER_REGRAS_SERVIDOR)
-    embed_regras.set_footer(text=f"{NOME_LOJA} • Regras do Servidor")
+    embed_regras.set_footer(text=TX("montar_embeds_regras_servidor:rodape:0ea04fd9", f"{NOME_LOJA} • Regras do Servidor"))
     return [embed_topo, embed_regras]
 
 
 def montar_embed_galeria_feedback() -> discord.Embed:
-    embed = discord.Embed(color=COR_VERMELHO)
+    embed = discord.Embed(color=TXC("montar_embed_galeria_feedback:cor:1", COR_VERMELHO))
     embed.set_image(url=IMAGEM_BANNER_FEEDBACK_GALERIA)
     return embed
 
@@ -568,57 +568,64 @@ def montar_embed_galeria_feedback() -> discord.Embed:
 # ==============================================================================
 # 📝 FORMULÁRIO DE TICKET, LOGIN E VIEWS PERSISTENTES
 # ==============================================================================
+# Formulário de abrir ticket. Tudo aqui muda no site, em Cantinho > Formulário.
+FORMULARIO_PADRAO = {
+    "titulo": "Abrir Ticket: {jogo}",
+    "perguntas": [
+        {"id": "cupom", "pergunta": "୨ . Possui cupom de desconto?", "nome": "Cupom de desconto",
+         "dica": "Se sim digite aqui, caso contrário digite Não", "longa": False, "obrigatoria": True},
+        {"id": "servico", "pergunta": "୨ . Qual o tipo de serviço desejado?", "nome": "Serviço desejado",
+         "dica": "Ex: giros, exploração, farm, build...", "longa": True, "obrigatoria": True},
+        {"id": "metodo", "pergunta": "୨ . Método desejado (Script ou Manual)?", "nome": "Método",
+         "dica": "Script (mais rápido) ou Manual (seguro)", "longa": False, "obrigatoria": True},
+        {"id": "banner", "pergunta": "୨ . O pedido é para este banner?", "nome": "Para este banner?",
+         "dica": "Sim (dias restantes) ou Não", "longa": False, "obrigatoria": True},
+        {"id": "prioridade", "pergunta": "୨ . Deseja taxa de prioridade?", "nome": "Taxa de prioridade",
+         "dica": "Reduz o prazo de entrega em 25%", "longa": False, "obrigatoria": True},
+    ],
+    # como cada resposta aparece na mensagem de abertura do ticket
+    "linha": "⪩⠀﹒⠀❜<:v_lacinho:1580280717093503148> ⠀﹒⠀{pergunta}: {resposta}",
+    "jogos": [
+        {"nome": "꣑९⠀﹒⠀Genshin impact⠀﹒⠀⏒⏒", "descricao": "Exploração, missões, farm, abismo...", "emoji": ""},
+        {"nome": "꣑९⠀﹒⠀Honkai: Star Rail⠀﹒⠀⏒⏒", "descricao": "Missões, universo simulado, farm...", "emoji": ""},
+    ],
+    "motivos": [
+        {"nome": "Suporte geral", "descricao": "Opções não citadas abaixo", "emoji": ""},
+        {"nome": "Denúncias", "descricao": "venha com provas.", "emoji": ""},
+        {"nome": "Parcerias", "descricao": "Veja os requisitos.", "emoji": ""},
+        {"nome": "intermediário/mid", "descricao": "não negociei sozinho.", "emoji": ""},
+        {"nome": "Recompensas", "descricao": "Resgatar Sorteio e eventos.", "emoji": ""},
+    ],
+    "canal_pedido": "🍒・{jogo}",
+    "canal_suporte": "🍒・{motivo}-{user}",
+    "numero": 1,
+}
+
+
 class FormularioTicketModal(discord.ui.Modal):
+    """As perguntas são editadas no site, em Cantinho > Formulário."""
+
     def __init__(self, jogo_selecionado: str):
-        super().__init__(title=f"Abrir Ticket: {jogo_selecionado}")
+        self.form = CANTINHO.formulario()
+        super().__init__(title=self.form["titulo"].replace("{jogo}", jogo_selecionado)[:45] or "Abrir Ticket")
         self.jogo = jogo_selecionado
-
-        self.cupom = discord.ui.TextInput(
-            label="୨ . Possui cupom de desconto?",
-            placeholder="Se sim digite aqui, caso contrário digite Não",
-            required=True,
-            max_length=50,
-        )
-        self.servico = discord.ui.TextInput(
-            label="୨ . Qual o tipo de serviço desejado?",
-            placeholder="Ex: giros, exploração, farm, build...",
-            style=discord.TextStyle.paragraph,
-            required=True,
-            max_length=300,
-        )
-        self.metodo = discord.ui.TextInput(
-            label="୨ . Método desejado (Script ou Manual)?",
-            placeholder="Script (mais rápido) ou Manual (seguro)",
-            required=True,
-            max_length=30,
-        )
-        self.banner = discord.ui.TextInput(
-            label="୨ . O pedido é para este banner?",
-            placeholder="Sim (dias restantes) ou Não",
-            required=True,
-            max_length=100,
-        )
-        self.personagens = discord.ui.TextInput(
-            label="୨ . Deseja taxa de prioridade?",
-            placeholder="Reduz o prazo de entrega em 25%",
-            required=True,
-            max_length=100,
-        )
-
-        for item in (
-            self.cupom,
-            self.servico,
-            self.metodo,
-            self.banner,
-            self.personagens,
-        ):
-            self.add_item(item)
+        self.campos = []
+        for p in self.form["perguntas"][:5]:
+            campo = discord.ui.TextInput(
+                label=p["pergunta"][:45],
+                placeholder=p.get("dica") or None,
+                style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short,
+                required=bool(p.get("obrigatoria")),
+                max_length=400 if p.get("longa") else 100,
+            )
+            self.campos.append(campo)
+            self.add_item(campo)
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
         if not guild:
             await interaction.response.send_message(
-                "❌ Este formulário só funciona em um servidor.", ephemeral=True
+                TX("FormularioTicketModal.on_submit:resposta:e7652ba0", "❌ Este formulário só funciona em um servidor."), ephemeral=True
             )
             return
 
@@ -652,9 +659,9 @@ class FormularioTicketModal(discord.ui.Modal):
         else:
             jogo_limpo = re.sub(r"[^a-z0-9-]+", "-", jogo_limpo).strip("-")
 
-        nome_canal = f"🍒・{jogo_limpo}"
+        nome_canal = CANTINHO.nome_ticket("canal_pedido", interaction.user, jogo=jogo_limpo)
         canal_ticket = await guild.create_text_channel(
-            name=nome_canal[:100],
+            name=nome_canal,
             category=categoria if isinstance(categoria, discord.CategoryChannel) else None,
             overwrites=overwrites,
             topic=f"Ticket de {interaction.user.id} | Jogo: {self.jogo}",
@@ -663,22 +670,18 @@ class FormularioTicketModal(discord.ui.Modal):
         if isinstance(interaction.user, discord.Member):
             await registrar_abertura_ticket_mensal(interaction.user, canal_ticket)
 
+        valores = [c.value.strip() for c in self.campos]
+        respostas = "\n".join(CANTINHO.linhas_ticket(self.form, valores))
         embed_resumo = discord.Embed(
-            description=modelo_texto_2(
+            description=TX("FormularioTicketModal.on_submit:descricao:8530e784", (modelo_texto_2(
                 "TICKET",
                 "ATENDIMENTO",
                 f"Olá {interaction.user.mention}, seja bem-vindo(a) ao seu ticket! Nossa equipe já foi notificada.",
-                [
-                    f"Categoria: {self.jogo}",
-                    f"Cupom de desconto: {self.cupom.value}",
-                    f"Serviço desejado: {self.servico.value}",
-                    f"Método: {self.metodo.value}",
-                    f"Para este banner?: {self.banner.value}",
-                    f"Taxa de prioridade: {self.personagens.value}",
-                ],
-            )
+                [f"Categoria: {self.jogo}\n{respostas}"],
+            )), user=interaction.user.mention, jogo=self.jogo, respostas=respostas)
         )
-        embed_resumo.set_footer(text="Use os botões abaixo para gerenciar o ticket")
+        CANTINHO.conferir_ticket(embed_resumo, self.form, valores)
+        embed_resumo.set_footer(text=TX("FormularioTicketModal.on_submit:rodape:a23cd3ae", "Use os botões abaixo para gerenciar o ticket"))
 
         mencoes = " ".join(c.mention for c in (cargo_owner, cargo_adm) if c)
 
@@ -696,24 +699,15 @@ class FormularioTicketModal(discord.ui.Modal):
             print(f"Não foi possível fixar a mensagem do ticket: {e}")
 
         await interaction.response.send_message(
-            f"✅ Ticket criado em {canal_ticket.mention}!", ephemeral=True
+            TX("FormularioTicketModal.on_submit:resposta:ac1dbebd", f"✅ Ticket criado em {canal_ticket.mention}!", ticket=canal_ticket.mention), ephemeral=True
         )
 
 
 class SeletorJogoSelect(discord.ui.Select):
     def __init__(self):
-        options = [
-            discord.SelectOption(
-                label="꣑९⠀﹒⠀Genshin impact⠀﹒⠀⏒⏒",
-                description="Exploração, missões, farm, abismo...",
-            ),
-            discord.SelectOption(
-                label="꣑९⠀﹒⠀Honkai: Star Rail⠀﹒⠀⏒⏒",
-                description="Missões, universo simulado, farm...",
-            ),
-        ]
+        options = CANTINHO.opcoes("jogos")
         super().__init__(
-            placeholder="❜⪩⪨⠀﹒⠀selecione⠀﹒⠀seu⠀﹒⠀jogo﹒⠀✿९",
+            placeholder=TX("SeletorJogoSelect.__init__:placeholder:87eda9ec", "❜⪩⪨⠀﹒⠀selecione⠀﹒⠀seu⠀﹒⠀jogo﹒⠀✿९"),
             min_values=1,
             max_values=1,
             options=options,
@@ -737,7 +731,7 @@ class NovoPedidoView(discord.ui.View):
         v = discord.ui.View(timeout=600)
         v.add_item(SeletorJogoSelect())
         await interaction.response.send_message(
-            "✿ Escolha o jogo do seu novo pedido e preencha o formulário. Um ticket novo será aberto pra você.",
+            TX("NovoPedidoView.novo_pedido:resposta:29b85ed1", "✿ Escolha o jogo do seu novo pedido e preencha o formulário. Um ticket novo será aberto pra você."),
             view=v, ephemeral=True,
         )
 
@@ -763,7 +757,7 @@ class ControlesTicketView(discord.ui.View):
         if isinstance(interaction.channel, discord.TextChannel):
             registrar_responsavel_ticket(interaction.channel.id, interaction.user.id)
         await interaction.response.send_message(
-            f"📌 {interaction.user.mention} assumiu este ticket!"
+            TX("ControlesTicketView.assumir_ticket:resposta:2a05bfb5", f"📌 {interaction.user.mention} assumiu este ticket!", user=interaction.user.mention)
         )
 
 
@@ -1039,7 +1033,7 @@ class CopiarCodigoPixView(discord.ui.View):
         self.qr_code = qr_code
 
         botao = discord.ui.Button(
-            label="१⠀﹒⠀copiar codigo⠀﹒⠀⨳ᰍ",
+            label=TX("CopiarCodigoPixView.__init__:botao:132ac07d", "१⠀﹒⠀copiar codigo⠀﹒⠀⨳ᰍ"),
             style=discord.ButtonStyle.secondary,
             custom_id=(
                 f"copiar_codigo_pix:{payment_id}"
@@ -1059,7 +1053,7 @@ class CopiarCodigoPixView(discord.ui.View):
 
         if not codigo:
             await interaction.response.send_message(
-                "Não encontrei o código Pix para esta cobrança.",
+                TX("CopiarCodigoPixView.copiar_codigo_callback:resposta:1d18118e", "Não encontrei o código Pix para esta cobrança."),
                 ephemeral=True,
             )
             return
@@ -1087,7 +1081,7 @@ def montar_embed_mp(dados: dict, incluir_qr_anexo: bool = False) -> discord.Embe
 
     if status == "approved":
         embed = discord.Embed(
-            description=modelo_texto_2(
+            description=TX("montar_embed_mp:descricao:0adf1cfe", (modelo_texto_2(
                 "PAGAMENTO",
                 "CONFIRMADO",
                 "O pagamento via Mercado Pago foi confirmado! Seu pedido já pode seguir para atendimento.",
@@ -1096,23 +1090,23 @@ def montar_embed_mp(dados: dict, incluir_qr_anexo: bool = False) -> discord.Embe
                     f"ID Mercado Pago: {dados['payment_id']}",
                     f"Obrigado por fazer parte da {NOME_LOJA}",
                 ],
-            )
+            )), servico_valor=servico_valor, pagamento=dados['payment_id'])
         )
         embed.set_image(url=IMAGEM_BANNER_PAGAMENTO)
         return embed
 
     if status in ("cancelled", "expired", "rejected"):
         return discord.Embed(
-            description=modelo_texto_2(
+            description=TX("montar_embed_mp:descricao:c784ce98", (modelo_texto_2(
                 "PIX",
                 "EXPIRADO",
                 "Esta cobrança Pix no Mercado Pago não foi concluída dentro do prazo. Gere uma nova com /pix.",
                 [servico_valor],
-            )
+            )), servico_valor=servico_valor)
         )
 
     embed = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("montar_embed_mp:descricao:e76cdfbf", (modelo_texto_2(
             "PIX",
             "MERCADO PAGO",
             "Escaneie o QR Code ou aperte o botão abaixo para pegar o Pix Copia e Cola.",
@@ -1120,7 +1114,7 @@ def montar_embed_mp(dados: dict, incluir_qr_anexo: bool = False) -> discord.Embe
                 servico_valor,
                 f"Expira {ts_exp} | ID: {dados['payment_id']}",
             ],
-        )
+        )), servico_valor=servico_valor, expira=ts_exp, pagamento=dados['payment_id'])
     )
     if incluir_qr_anexo:
         embed.set_image(url="attachment://qrcode_mp.png")
@@ -1202,7 +1196,7 @@ async def _aplicar_mudanca_status_mp(dados: dict) -> None:
     if novo_status == "approved":
         cliente_id = await entregar_cargo_cliente(guild, canal, int(dados["user_id"]))
         await canal.send(
-            f"✅ <@{cliente_id}> Pagamento confirmado! Valor: **{formatar_brl_mp(dados['valor'])}**."
+            TX("_aplicar_mudanca_status_mp:resposta:98a8b3ae", f"✅ <@{cliente_id}> Pagamento confirmado! Valor: **{formatar_brl_mp(dados['valor'])}**.", cliente_id=cliente_id, pagamento=formatar_brl_mp(dados['valor']))
         )
 
 
@@ -1262,6 +1256,8 @@ NOMES_FORA_DEMANDA = ("entrega", "sorteio")
 def canal_conta_na_demanda(canal: discord.abc.GuildChannel) -> bool:
     if ID_CANAL_ENTREGAS and canal.id == ID_CANAL_ENTREGAS:
         return False
+    if "Ticket de " in (getattr(canal, "topic", None) or ""):
+        return True  # o nome do ticket é livre, então quem manda é o tópico
     nome = canal.name.lower()
     return not any(trecho in nome for trecho in NOMES_FORA_DEMANDA)
 
@@ -1698,7 +1694,7 @@ async def _processar_parceria_on_message(message: discord.Message):
         try:
             await message.delete()
             aviso = await message.channel.send(
-                f"❌ {message.author.mention}, apenas membros com o cargo <@&{ID_CARGO_PROMOTOR}> podem postar parcerias aqui!",
+                TX("_processar_parceria_on_message:resposta:85d550bb", f"❌ {message.author.mention}, apenas membros com o cargo <@&{ID_CARGO_PROMOTOR}> podem postar parcerias aqui!", autor=message.author.mention),
                 allowed_mentions=discord.AllowedMentions(users=True, roles=False),
             )
             await asyncio.sleep(6)
@@ -1728,12 +1724,12 @@ async def _processar_parceria_on_message(message: discord.Message):
 
     # 3. Monta o embed no estilo da foto enviada
     embed_parceria = discord.Embed(
-        description=modelo_texto_1(
+        description=TX("_processar_parceria_on_message:descricao:14268f2a", (modelo_texto_1(
             "PARCERIA",
             "OBRIGADA",
             f"Muito obrigada pela parceria{' ' + nome_rep if nome_rep else ''}!",
             "Renove daqui 2 dias.",
-        )
+        )), valor=' ' + nome_rep if nome_rep else '')
     )
     embed_parceria.set_image(url=IMAGEM_BANNER_PARCERIA)
 
@@ -1741,7 +1737,7 @@ async def _processar_parceria_on_message(message: discord.Message):
     view_parceria = discord.ui.View()
     view_parceria.add_item(
         discord.ui.Button(
-            label="Ver esta mensagem",
+            label=TX("_processar_parceria_on_message:botao:d7cb6bb6", "Ver esta mensagem"),
             style=discord.ButtonStyle.link,
             url=message.jump_url,
         )
@@ -1749,14 +1745,14 @@ async def _processar_parceria_on_message(message: discord.Message):
     if link_convite:
         view_parceria.add_item(
             discord.ui.Button(
-                label="Entrar no servidor",
+                label=TX("_processar_parceria_on_message:botao:1cb8101b", "Entrar no servidor"),
                 style=discord.ButtonStyle.link,
                 url=link_convite,
             )
         )
 
     await message.reply(
-        content=f"<@&{ID_CARGO_PING_PARCERIA}>",
+        content=TX("_processar_parceria_on_message:resposta:5f27cc01", f"<@&{ID_CARGO_PING_PARCERIA}>"),
         embed=embed_parceria,
         view=view_parceria,
         allowed_mentions=discord.AllowedMentions(
@@ -1838,8 +1834,8 @@ async def cmd_afk(interaction: discord.Interaction, motivo: str | None = None):
     motivo = (motivo or "AFK").strip()[:150]
     await _afk_definir(interaction.user.id, motivo)
     await interaction.response.send_message(
-        f"💤 {interaction.user.mention} agora está **AFK**: {discord.utils.escape_markdown(motivo)}\n"
-        f"-# Quando você mandar uma mensagem, eu tiro seu AFK automaticamente.",
+        TX("cmd_afk:resposta:ba7667a8", (f"💤 {interaction.user.mention} agora está **AFK**: {discord.utils.escape_markdown(motivo)}\n"
+        f"-# Quando você mandar uma mensagem, eu tiro seu AFK automaticamente."), user=interaction.user.mention, texto=discord.utils.escape_markdown(motivo)),
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
@@ -1856,8 +1852,8 @@ async def _processar_afk_on_message(message: discord.Message):
         await _afk_remover(message.author.id)
         try:
             await message.channel.send(
-                f"👋 Bem-vindo(a) de volta, {message.author.mention}! "
-                f"Você ficou AFK por **{_afk_duracao(desde)}**.",
+                TX("_processar_afk_on_message:resposta:392ccca8", (f"👋 Bem-vindo(a) de volta, {message.author.mention}! "
+                f"Você ficou AFK por **{_afk_duracao(desde)}**."), autor=message.author.mention, desde=_afk_duracao(desde)),
                 allowed_mentions=discord.AllowedMentions(users=[message.author]),
                 delete_after=10,
             )
@@ -1876,9 +1872,9 @@ async def _processar_afk_on_message(message: discord.Message):
         if reg:
             motivo, desde = reg
             avisos.append(
-                f"💤 **{discord.utils.escape_markdown(membro.display_name)}** está AFK: "
+                TX("_processar_afk_on_message:resposta:06f4994d", (f"💤 **{discord.utils.escape_markdown(membro.display_name)}** está AFK: "
                 f"{discord.utils.escape_markdown(motivo)} "
-                f"(desde {discord.utils.format_dt(_afk_desde_dt(desde), 'R')})"
+                f"(desde {discord.utils.format_dt(_afk_desde_dt(desde), 'R')})"), texto=discord.utils.escape_markdown(membro.display_name), texto2=discord.utils.escape_markdown(motivo), tempo=discord.utils.format_dt(_afk_desde_dt(desde), 'R'))
             )
 
     if avisos:
@@ -2025,14 +2021,14 @@ async def cmd_pix(
 ):
     if not interaction.guild or not isinstance(interaction.channel, discord.TextChannel):
         await interaction.response.send_message(
-            "❌ Use este comando dentro de um canal de ticket.", ephemeral=True
+            TX("cmd_pix:resposta:c8f31118", "❌ Use este comando dentro de um canal de ticket."), ephemeral=True
         )
         return
 
     valor_num = parse_valor_mp(valor)
     if valor_num is None:
         await interaction.response.send_message(
-            "❌ Valor inválido. Exemplo: `25,00` ou `15.50`.", ephemeral=True
+            TX("cmd_pix:resposta:5ef03875", "❌ Valor inválido. Exemplo: `25,00` ou `15.50`."), ephemeral=True
         )
         return
 
@@ -2044,7 +2040,7 @@ async def cmd_pix(
     try:
         cobranca = await criar_cobranca_pix_mp(valor_num, descricao, expira_dt)
     except Exception as e:
-        await interaction.followup.send(f"❌ Erro ao gerar Pix: `{e}`", ephemeral=True)
+        await interaction.followup.send(TX("cmd_pix:resposta:ec96de5a", f"❌ Erro ao gerar Pix: `{e}`", erro=e), ephemeral=True)
         return
 
     dados = {
@@ -2093,40 +2089,40 @@ async def cmd_aprovar_farm(
 ):
     if membro.bot:
         await interaction.response.send_message(
-            "❌ Você não pode enviar isso para um bot.", ephemeral=True
+            TX("cmd_aprovar_farm:resposta:aad73540", "❌ Você não pode enviar isso para um bot."), ephemeral=True
         )
         return
 
     if not interaction.guild:
         await interaction.response.send_message(
-            "❌ Use este comando dentro do servidor.", ephemeral=True
+            TX("cmd_aprovar_farm:resposta:55090f38", "❌ Use este comando dentro do servidor."), ephemeral=True
         )
         return
 
     cargo_alvo = cargo or interaction.guild.get_role(ID_CARGO_FARM)
     if not cargo_alvo:
         await interaction.response.send_message(
-            "❌ Cargo de farm não encontrado no servidor. Verifique se o cargo existe e se o bot está no servidor.",
+            TX("cmd_aprovar_farm:resposta:8a57b454", "❌ Cargo de farm não encontrado no servidor. Verifique se o cargo existe e se o bot está no servidor."),
             ephemeral=True,
         )
         return
 
     embed_pv = discord.Embed(
-        title="🍒 Formulário de Farm — Aprovado!",
+        title=TX("cmd_aprovar_farm:titulo:b4b77b5f", "🍒 Formulário de Farm — Aprovado!"),
         description=(
-            f"Olá, {membro.mention}! Você **passou no formulário** da **Boo Tao Services** "
+            TX("cmd_aprovar_farm:descricao:213b3e0c", (f"Olá, {membro.mention}! Você **passou no formulário** da **Boo Tao Services** "
             f"no servidor **{interaction.guild.name}**.\n\n"
-            f"Para confirmar e receber o cargo **{cargo_alvo.name}**, basta responder **`sim`** aqui neste PV!"
+            f"Para confirmar e receber o cargo **{cargo_alvo.name}**, basta responder **`sim`** aqui neste PV!"), membro=membro.mention, servidor=interaction.guild.name, nome_do_cargo=cargo_alvo.name)
         ),
-        color=COR_VERMELHO,
+        color=TXC("cmd_aprovar_farm:cor:1", COR_VERMELHO),
     )
-    embed_pv.set_footer(text="Boo Tao Services • Confirmação de Farm")
+    embed_pv.set_footer(text=TX("cmd_aprovar_farm:rodape:0c1bbafd", "Boo Tao Services • Confirmação de Farm"))
 
     try:
         await membro.send(embed=embed_pv)
     except discord.Forbidden:
         await interaction.response.send_message(
-            f"❌ Não consegui enviar mensagem no PV de {membro.mention} (DM bloqueada).",
+            TX("cmd_aprovar_farm:resposta:5d6d9581", f"❌ Não consegui enviar mensagem no PV de {membro.mention} (DM bloqueada).", membro=membro.mention),
             ephemeral=True,
         )
         return
@@ -2136,7 +2132,7 @@ async def cmd_aprovar_farm(
     )
 
     await interaction.response.send_message(
-        f"✅ Mensagem de aprovação enviada no PV de {membro.mention} (cargo previsto: {cargo_alvo.mention}). Aguardando responder **`sim`**.",
+        TX("cmd_aprovar_farm:resposta:c5f25f5b", f"✅ Mensagem de aprovação enviada no PV de {membro.mention} (cargo previsto: {cargo_alvo.mention}). Aguardando responder **`sim`**.", membro=membro.mention, cargo_alvo=cargo_alvo.mention),
         ephemeral=True,
     )
 
@@ -2156,23 +2152,23 @@ async def cmd_painel_cargos_farm(
     destino = canal or interaction.channel
     if not isinstance(destino, discord.abc.Messageable):
         await interaction.response.send_message(
-            "❌ Canal inválido para enviar o painel.", ephemeral=True
+            TX("cmd_painel_cargos_farm:resposta:628e8fe0", "❌ Canal inválido para enviar o painel."), ephemeral=True
         )
         return
 
     embed = discord.Embed(
-        description=modelo_texto_1(
+        description=TX("cmd_painel_cargos_farm:descricao:9bddb37f", (modelo_texto_1(
             "CARGOS",
             "FARM",
             "Clique nos botões abaixo para pegar ou remover seus cargos de atendimento.",
             "Você pode ativar Manual, Script ou ambos.",
-        )
+        )))
     )
 
     await destino.send(embed=embed, view=CargosFarmView())
     mencao = destino.mention if hasattr(destino, "mention") else "o canal escolhido"
     await interaction.response.send_message(
-        f"✅ Painel de cargos de farm enviado em {mencao}!", ephemeral=True
+        TX("cmd_painel_cargos_farm:resposta:d6209371", f"✅ Painel de cargos de farm enviado em {mencao}!", mencao=mencao), ephemeral=True
     )
 
 
@@ -2232,11 +2228,11 @@ async def cmd_entrega(
     canal: discord.TextChannel | None = None,
 ):
     if not interaction.guild:
-        await interaction.response.send_message("❌ Use este comando dentro do servidor.", ephemeral=True)
+        await interaction.response.send_message(TX("cmd_entrega:resposta:55090f38", "❌ Use este comando dentro do servidor."), ephemeral=True)
         return
     extensao = EXTENSOES_IMAGEM.get((imagem.content_type or "").split(";")[0]) if imagem else None
     if imagem and not extensao:
-        await interaction.response.send_message("❌ Anexe uma imagem (PNG, JPG, WEBP ou GIF).", ephemeral=True)
+        await interaction.response.send_message(TX("cmd_entrega:resposta:360f14ad", "❌ Anexe uma imagem (PNG, JPG, WEBP ou GIF)."), ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
     destino = canal or interaction.guild.get_channel(ID_CANAL_ENTREGAS) or interaction.channel
@@ -2252,10 +2248,10 @@ async def cmd_entrega(
             envio["embed"].set_image(url=IMAGEM_BANNER_FEEDBACK)
         msg = await destino.send(**envio)
     except discord.Forbidden:
-        await interaction.followup.send(f"❌ Não tenho permissão para postar em {destino.mention}.", ephemeral=True)
+        await interaction.followup.send(TX("cmd_entrega:resposta:a1e11a98", f"❌ Não tenho permissão para postar em {destino.mention}.", destino=destino.mention), ephemeral=True)
         return
     except (discord.HTTPException, ValueError) as e:
-        await interaction.followup.send(f"❌ Não consegui postar a entrega: {str(e)[:300]}", ephemeral=True)
+        await interaction.followup.send(TX("cmd_entrega:resposta:6e52b27c", f"❌ Não consegui postar a entrega: {str(e)[:300]}", erro=str(e)[:300]), ephemeral=True)
         return
 
     await init_db_loja()
@@ -2265,7 +2261,7 @@ async def cmd_entrega(
             (pedido, cliente.id, feito_por.id, datetime.now(timezone.utc).isoformat()),
         )
         await db.commit()
-    await interaction.followup.send(f"✅ Entrega postada: {msg.jump_url}", ephemeral=True)
+    await interaction.followup.send(TX("cmd_entrega:resposta:c2208194", f"✅ Entrega postada: {msg.jump_url}", link=msg.jump_url), ephemeral=True)
 
 
 @bot.tree.command(
@@ -2277,10 +2273,10 @@ async def cmd_entrega(
     or (isinstance(i.user, discord.Member) and i.user.guild_permissions.administrator)
 )
 async def enviar_painel(interaction: discord.Interaction):
-    await interaction.response.send_message("✅ Enviando o painel...", ephemeral=True)
+    await interaction.response.send_message(TX("enviar_painel:resposta:da4b354c", "✅ Enviando o painel..."), ephemeral=True)
 
     embed = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("enviar_painel:descricao:eb1f7d62", (modelo_texto_2(
             "TICKET",
             "SERVIÇOS",
             "Abra seu ticket e veja seu orçamento. Antes, confira os canais abaixo.",
@@ -2288,7 +2284,7 @@ async def enviar_painel(interaction: discord.Interaction):
                 f"{mencao_canal(ID_CANAL_SERVICOS, 'o canal de serviços')} ﹒ Veja nossos preços.",
                 "Evite muitas menções no ticket, o bot já marca por você.",
             ],
-        )
+        )), id_canal_servicos=mencao_canal(ID_CANAL_SERVICOS, 'o canal de serviços'))
     )
     embed.set_image(url=IMAGEM_BANNER_PAINEL)
     await interaction.followup.send(embed=embed, view=PainelTicketView())
@@ -2307,7 +2303,7 @@ def montar_embed_pedido(
     restricoes: str,
 ) -> discord.Embed:
     descricao = (
-        "** *❜❜*⠀﹒⠀<:hutao:1467229432615010316>꣑⠀﹒⠀`P` `E` `D` `I` `D` `O`⠀﹒⠀⏒⏒\n"
+        TX("montar_embed_pedido:descricao:06713f2e", ("** *❜❜*⠀﹒⠀<:hutao:1467229432615010316>꣑⠀﹒⠀`P` `E` `D` `I` `D` `O`⠀﹒⠀⏒⏒\n"
         "＞＜⠀﹒⠀꒱꒱⠀﹒⠀SOLI__CITADO__⠀﹒⠀<a:v_bow:1580280726841204846> ᰍ\n"
         f"<:hutao1:1461473699529097268> १⠀﹒⠀⪩⠀﹒⠀Um novo pedido acaba de chegar! Reaja com {EMOJI_REACAO_PEDIDO}  para assumir o atendimento.\n"
         f"{SEP_TEXTO}\n"
@@ -2323,12 +2319,12 @@ def montar_embed_pedido(
         f"⪩⠀﹒⠀{restricoes}\n"
         f"{SEP_TEXTO}\n"
         f"{MARCA_RODAPE_PEDIDO}⠀﹒⠀nf2u﹒ deco: damselette.y\n"
-        f"{DECOR_FECHO_A}"
+        f"{DECOR_FECHO_A}"), servico=servico, jogo=jogo, valor=valor, prazo=prazo, exploracao=exploracao, restricoes=restricoes)
     )
     embed = discord.Embed(description=descricao)
     if banner_url and banner_url.startswith("http"):
         embed.set_image(url=banner_url)
-    embed.set_footer(text=f"{NOME_LOJA} • Reaja para assumir")
+    embed.set_footer(text=TX("montar_embed_pedido:rodape:ef6b7d02", f"{NOME_LOJA} • Reaja para assumir"))
     return embed
 
 
@@ -2386,13 +2382,13 @@ async def criar_pedido_script(
 
     if not isinstance(canal_destino, discord.abc.Messageable) or not canal_ticket_alvo:
         await interaction.response.send_message(
-            "❌ Canal inválido para postar o pedido.", ephemeral=True
+            TX("criar_pedido_script:resposta:dfbfea78", "❌ Canal inválido para postar o pedido."), ephemeral=True
         )
         return
 
     if not ID_CARGO_EQUIPE_SCRIPT:
         await interaction.response.send_message(
-            "❌ O cargo **Script** ainda não foi definido. Escolha no site, no Cantinho Boo.",
+            TX("criar_pedido_script:resposta:f568faa6", "❌ O cargo **Script** ainda não foi definido. Escolha no site, no Cantinho Boo."),
             ephemeral=True,
         )
         return
@@ -2410,7 +2406,7 @@ async def criar_pedido_script(
     )
 
     msg_pedido = await canal_destino.send(
-        content=f"❛❜⠀﹒⠀<:v_lacinho:1580280717093503148> ﹕<@&{ID_CARGO_EQUIPE_SCRIPT}>",
+        content=TX("criar_pedido_script:resposta:0b3f8546", f"❛❜⠀﹒⠀<:v_lacinho:1580280717093503148> ﹕<@&{ID_CARGO_EQUIPE_SCRIPT}>"),
         embed=embed,
         allowed_mentions=discord.AllowedMentions(roles=True),
     )
@@ -2427,7 +2423,7 @@ async def criar_pedido_script(
         else "o ticket"
     )
     await interaction.response.send_message(
-        f"✅ Pedido (**{jogo.value}** • **{metodo}**) postado em {mencao_destino} vinculado ao ticket {mencao_ticket}!",
+        TX("criar_pedido_script:resposta:086dec16", f"✅ Pedido (**{jogo.value}** • **{metodo}**) postado em {mencao_destino} vinculado ao ticket {mencao_ticket}!", jogo=jogo.value, metodo=metodo, destino=mencao_destino, ticket=mencao_ticket),
         ephemeral=True,
     )
 
@@ -2466,13 +2462,13 @@ async def criar_pedido_manual(
 
     if not isinstance(canal_destino, discord.abc.Messageable) or not canal_ticket_alvo:
         await interaction.response.send_message(
-            "❌ Canal inválido para postar o pedido.", ephemeral=True
+            TX("criar_pedido_manual:resposta:dfbfea78", "❌ Canal inválido para postar o pedido."), ephemeral=True
         )
         return
 
     if not ID_CARGO_EQUIPE_MANUAL:
         await interaction.response.send_message(
-            "❌ O cargo **Manual** ainda não foi definido. Escolha no site, no Cantinho Boo.",
+            TX("criar_pedido_manual:resposta:a0c501ab", "❌ O cargo **Manual** ainda não foi definido. Escolha no site, no Cantinho Boo."),
             ephemeral=True,
         )
         return
@@ -2490,7 +2486,7 @@ async def criar_pedido_manual(
     )
 
     msg_pedido = await canal_destino.send(
-        content=f"❛❜⠀﹒⠀<:v_lacinho:1580280717093503148> ﹕<@&{ID_CARGO_EQUIPE_MANUAL}>",
+        content=TX("criar_pedido_manual:resposta:7d2ff624", f"❛❜⠀﹒⠀<:v_lacinho:1580280717093503148> ﹕<@&{ID_CARGO_EQUIPE_MANUAL}>"),
         embed=embed,
         allowed_mentions=discord.AllowedMentions(roles=True),
     )
@@ -2507,7 +2503,7 @@ async def criar_pedido_manual(
         else "o ticket"
     )
     await interaction.response.send_message(
-        f"✅ Pedido (**{jogo.value}** • **{metodo}**) postado em {mencao_destino} vinculado ao ticket {mencao_ticket}!",
+        TX("criar_pedido_manual:resposta:086dec16", f"✅ Pedido (**{jogo.value}** • **{metodo}**) postado em {mencao_destino} vinculado ao ticket {mencao_ticket}!", jogo=jogo.value, metodo=metodo, destino=mencao_destino, ticket=mencao_ticket),
         ephemeral=True,
     )
 
@@ -2526,7 +2522,7 @@ async def add_membro(interaction: discord.Interaction, membro: discord.Member):
             attach_files=True,
         )
     await interaction.response.send_message(
-        f"✅ {membro.mention} foi adicionado(a) ao ticket por {interaction.user.mention}!"
+        TX("add_membro:resposta:781604ff", f"✅ {membro.mention} foi adicionado(a) ao ticket por {interaction.user.mention}!", membro=membro.mention, user=interaction.user.mention)
     )
 
 
@@ -2539,7 +2535,7 @@ async def remove_membro(interaction: discord.Interaction, membro: discord.Member
         remover_responsavel_ticket(interaction.channel.id, membro.id)
         await interaction.channel.set_permissions(membro, overwrite=None)
     await interaction.response.send_message(
-        f"🚫 {membro.mention} foi removido(a) do ticket por {interaction.user.mention}!"
+        TX("remove_membro:resposta:4bd4560d", f"🚫 {membro.mention} foi removido(a) do ticket por {interaction.user.mention}!", membro=membro.mention, user=interaction.user.mention)
     )
 
 
@@ -2548,17 +2544,15 @@ async def remove_membro(interaction: discord.Interaction, membro: discord.Member
 )
 async def fechar_ticket(interaction: discord.Interaction):
     canal = interaction.channel
-    if not isinstance(canal, discord.TextChannel) or not canal.name.startswith(
-        ("ticket-", "🍒・", "✅-")
-    ):
+    if not isinstance(canal, discord.TextChannel) or not CANTINHO.eh_ticket(canal):
         await interaction.response.send_message(
-            "❌ Este comando só pode ser usado dentro de um canal de ticket!",
+            TX("fechar_ticket:resposta:66f004f9", "❌ Este comando só pode ser usado dentro de um canal de ticket!"),
             ephemeral=True,
         )
         return
 
     await interaction.response.send_message(
-        "🔒 Gerando transcript e fechando o ticket em 3 segundos...",
+        TX("fechar_ticket:resposta:7b3ca906", "🔒 Gerando transcript e fechando o ticket em 3 segundos..."),
         ephemeral=True,
     )
 
@@ -2575,7 +2569,7 @@ async def fechar_ticket(interaction: discord.Interaction):
         if not link_transcript_site or not link_transcript_site.startswith("https://"):
             return discord.utils.MISSING
         v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.Button(label="Ver transcript no site", emoji="🌐",
+        v.add_item(discord.ui.Button(label=TX("fechar_ticket._botao_transcript_site:botao:64f579dc", "Ver transcript no site"), emoji="🌐",
                                      style=discord.ButtonStyle.link, url=link_transcript_site))
         return v
 
@@ -2584,7 +2578,7 @@ async def fechar_ticket(interaction: discord.Interaction):
     )
     if isinstance(canal_logs, discord.TextChannel):
         await canal_logs.send(
-            content=f"📄 Transcript de **#{canal.name}** (fechado por {interaction.user.mention})",
+            content=TX("fechar_ticket:resposta:931165d1", f"📄 Transcript de **#{canal.name}** (fechado por {interaction.user.mention})", nome_do_canal=canal.name, user=interaction.user.mention),
             file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
             view=_botao_transcript_site(),
         )
@@ -2602,8 +2596,8 @@ async def fechar_ticket(interaction: discord.Interaction):
             cliente = await bot.fetch_user(cliente_id)
             await cliente.send(
                 embed=discord.Embed(
-                    description=DESCRICAO_TRANSCRIPT_PV,
-                    color=COR_VERMELHO,
+                    description=TX("fechar_ticket:descricao:bad4b36d", DESCRICAO_TRANSCRIPT_PV),
+                    color=TXC("fechar_ticket:cor:1", COR_VERMELHO),
                 ),
                 file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
                 view=_botao_transcript_site(),
@@ -2651,7 +2645,7 @@ async def concluido(
                     cliente = None
     if cliente is None:
         await interaction.followup.send(
-            "❌ Não achei quem abriu este ticket. Use o comando dentro do canal do ticket.",
+            TX("concluido:resposta:6e8e23b9", "❌ Não achei quem abriu este ticket. Use o comando dentro do canal do ticket."),
             ephemeral=True,
         )
         return
@@ -2677,7 +2671,7 @@ async def concluido(
 
     guild_id = interaction.guild.id if interaction.guild else 0
     embed_entregue = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("concluido:descricao:ba185a78", (modelo_texto_2(
             "PEDIDO",
             "FINALIZADO",
             "Sua opinião faz a diferença! Deixe uma avaliação no "
@@ -2688,7 +2682,7 @@ async def concluido(
                 f"Na sua avaliação, marque quem te atendeu: {atendente.mention}",
                 "Quer fazer outro pedido? Aperte Fazer novo pedido aqui embaixo.",
             ],
-        )
+        )), guild_id=_link_canal(guild_id, ID_CANAL_FEEDBACK, "canal de feedback"), atendente=atendente.mention)
     )
 
     icone_guild = (
@@ -2696,7 +2690,7 @@ async def concluido(
         if interaction.guild and interaction.guild.icon
         else None
     )
-    embed_entregue.set_footer(text="Boo Tao Services", icon_url=icone_guild)
+    embed_entregue.set_footer(text=TX("concluido:rodape:5222707a", "Boo Tao Services"), icon_url=icone_guild)
     embed_entregue.timestamp = discord.utils.utcnow()
     embed_entregue.set_image(url=IMAGEM_BANNER_FEEDBACK)
 
@@ -2704,7 +2698,7 @@ async def concluido(
     if ID_CANAL_FEEDBACK:
         view_entregue.add_item(
             discord.ui.Button(
-                label="⚘१﹒⠀Avaliar atendimento﹑ 𖹭",
+                label=TX("concluido:botao:b0cb8265", "⚘१﹒⠀Avaliar atendimento﹑ 𖹭"),
                 style=discord.ButtonStyle.link,
                 url=f"https://discord.com/channels/{guild_id}/{ID_CANAL_FEEDBACK}",
             )
@@ -2719,7 +2713,7 @@ async def concluido(
         )
 
     await interaction.followup.send(
-        "✅ Pedido marcado como concluído!", ephemeral=True
+        TX("concluido:resposta:54ea7fac", "✅ Pedido marcado como concluído!"), ephemeral=True
     )
 
 
@@ -2729,13 +2723,13 @@ async def concluido(
 )
 async def cmd_login(interaction: discord.Interaction):
     embed_aviso = discord.Embed(
-        description=modelo_texto_1(
+        description=TX("cmd_login:descricao:19d57d46", (modelo_texto_1(
             "FICHA",
             "LOGIN",
             "Preencha com suas informações para facilitar na hora de entrar na conta.",
             "Se sua conta usa login Google, Twitter ou Facebook, crie um usuário no site oficial: "
             "[account.hoyoverse](https://account.hoyoverse.com/#/login?cb_route=account-overview)",
-        )
+        )))
     )
     embed_aviso.set_image(url=IMAGEM_BANNER_LOGIN)
     await interaction.response.send_message(
@@ -2749,12 +2743,12 @@ async def cmd_login(interaction: discord.Interaction):
 )
 async def cmd_exploracao(interaction: discord.Interaction):
     embed_exploracao = discord.Embed(
-        description=modelo_texto_1(
+        description=TX("cmd_exploracao:descricao:eac58e30", (modelo_texto_1(
             "EXPLORAÇÃO",
             "CAPTURAS",
             "Envie capturas de tela da sua exploração, missões, end game e eventos.",
             "Capturas falsas resultam em banimento imediato.",
-        )
+        )))
     )
     embed_exploracao.set_image(url=IMAGEM_BANNER_EXPLORACAO)
     await interaction.response.send_message(embed=embed_exploracao)
@@ -2766,7 +2760,7 @@ async def cmd_exploracao(interaction: discord.Interaction):
 )
 async def cmd_farm(interaction: discord.Interaction):
     embed_farm = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("cmd_farm:descricao:28c8ffa5", (modelo_texto_2(
             "FARM",
             "REGRAS",
             "Encaminhamos o seu pedido para o andamento do farm.",
@@ -2775,7 +2769,7 @@ async def cmd_farm(interaction: discord.Interaction):
                 "Sem pressão, respeite os prazos",
                 "Proibido qualquer desrespeito com o funcionário",
             ],
-        )
+        )))
     )
     embed_farm.set_image(url=IMAGEM_BANNER_REGRAS)
     await interaction.response.send_message(embed=embed_farm)
@@ -2787,7 +2781,7 @@ async def cmd_farm(interaction: discord.Interaction):
 )
 async def cmd_diferenca(interaction: discord.Interaction):
     embed_diferenca = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("cmd_diferenca:descricao:ffd4d1bd", (modelo_texto_2(
             "MÉTODOS",
             "MANUAL VS SCRIPT",
             "Entenda a diferença entre os dois métodos.",
@@ -2795,7 +2789,7 @@ async def cmd_diferenca(interaction: discord.Interaction):
                 "Manual: execução humana e cuidadosa na conta, com prazo maior conforme a demanda.",
                 "Script: execução automatizada, mais rápida, sujeita às condições do serviço.",
             ],
-        )
+        )))
     )
     embed_diferenca.set_image(url=IMAGEM_BANNER_PADRAO)
     await interaction.response.send_message(embed=embed_diferenca)
@@ -2815,11 +2809,9 @@ async def cmd_renomear(
     categoria: discord.CategoryChannel | None = None,
 ):
     canal = interaction.channel
-    if not isinstance(canal, discord.TextChannel) or not canal.name.startswith(
-        ("ticket-", "🍒・", "✅-")
-    ):
+    if not isinstance(canal, discord.TextChannel) or not CANTINHO.eh_ticket(canal):
         await interaction.response.send_message(
-            "❌ Este comando só pode ser usado dentro de um canal de ticket!",
+            TX("cmd_renomear:resposta:66f004f9", "❌ Este comando só pode ser usado dentro de um canal de ticket!"),
             ephemeral=True,
         )
         return
@@ -2829,7 +2821,7 @@ async def cmd_renomear(
 
     if not nome_formatado:
         await interaction.response.send_message(
-            "❌ Informe um nome válido para o canal.", ephemeral=True
+            TX("cmd_renomear:resposta:071de3da", "❌ Informe um nome válido para o canal."), ephemeral=True
         )
         return
 
@@ -2845,13 +2837,13 @@ async def cmd_renomear(
         await canal.edit(**kwargs_edit)
     except discord.Forbidden:
         await interaction.response.send_message(
-            "❌ Não tenho permissão de **Gerenciar Canais** para renomear ou mover este ticket.",
+            TX("cmd_renomear:resposta:7a17e9b6", "❌ Não tenho permissão de **Gerenciar Canais** para renomear ou mover este ticket."),
             ephemeral=True,
         )
         return
     except discord.HTTPException as e:
         await interaction.response.send_message(
-            f"❌ Não foi possível atualizar o canal agora: `{e}`",
+            TX("cmd_renomear:resposta:eff0c9d4", f"❌ Não foi possível atualizar o canal agora: `{e}`", erro=e),
             ephemeral=True,
         )
         return
@@ -2862,7 +2854,7 @@ async def cmd_renomear(
         else ""
     )
     await interaction.response.send_message(
-        f"✅ Ticket renomeado para **`#{nome_final}`**{extra_cat} por {interaction.user.mention}!"
+        TX("cmd_renomear:resposta:908aa285", f"✅ Ticket renomeado para **`#{nome_final}`**{extra_cat} por {interaction.user.mention}!", nome_final=nome_final, extra=extra_cat, user=interaction.user.mention)
     )
 
 
@@ -2895,14 +2887,14 @@ async def cmd_giros(
 ):
     if quantidade <= 0:
         await interaction.response.send_message(
-            "❌ A quantidade de giros precisa ser maior que zero.",
+            TX("cmd_giros:resposta:0db0bc8d", "❌ A quantidade de giros precisa ser maior que zero."),
             ephemeral=True,
         )
         return
 
     if desconto_pct < 0 or desconto_pct >= 100:
         await interaction.response.send_message(
-            "❌ O desconto deve ficar entre 0% e 99%.",
+            TX("cmd_giros:resposta:e38766cb", "❌ O desconto deve ficar entre 0% e 99%."),
             ephemeral=True,
         )
         return
@@ -2942,7 +2934,7 @@ async def cmd_giros(
 
     embed_giros = discord.Embed(
         description=(
-            f"**꣑𓍢⠀﹒⠀<:2_midias:1577712864720855121> ⠀﹒⠀CALCU__LADORA __⠀﹒⠀❜`𖹭`\n"
+            TX("cmd_giros:descricao:a8c90c19", (f"**꣑𓍢⠀﹒⠀<:2_midias:1577712864720855121> ⠀﹒⠀CALCU__LADORA __⠀﹒⠀❜`𖹭`\n"
             f"⸺⠀﹒⠀`⪩⪨`⠀﹒⠀{titulo_modo}⠀﹒⠀<:Lunnotar:1571007172035346533> \n"
             f"﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\n"
             f"爱⠀﹒⠀<:__:1574458354225516666> ⠀﹒⠀`G` `I` `R` `O` `S`⠀﹒⠀＞\n"
@@ -2954,9 +2946,9 @@ async def cmd_giros(
             f"*`01`꣑⠀﹒⠀⏒⏒⠀﹒⠀valor para o farm: {farm_normal_fmt} .*\n"
             f"*`02`꣑⠀﹒⠀⏒⏒⠀﹒⠀valor para o farm se tiver desconto: {farm_desconto_fmt} .*\n"
             f"ㅤ*𖹭ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  𖹭*\n"
-            f"                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"
+            f"                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"), titulo_modo=titulo_modo, exploracao=exp_label, nivel=exp_desc, giros=label_giros, total=total_fmt, linha_desconto=linha_desconto, farm_normal=farm_normal_fmt, farm_com_desconto=farm_desconto_fmt)
         ),
-        color=COR_VERMELHO,
+        color=TXC("cmd_giros:cor:1", COR_VERMELHO),
     )
     await interaction.response.send_message(embed=embed_giros)
 
@@ -2978,13 +2970,13 @@ async def cmd_postar_regras(
     )
     if not isinstance(destino, discord.TextChannel):
         await interaction.response.send_message(
-            "❌ Canal de regras não encontrado.", ephemeral=True
+            TX("cmd_postar_regras:resposta:787c6355", "❌ Canal de regras não encontrado."), ephemeral=True
         )
         return
 
     await destino.send(embeds=montar_embeds_regras_servidor())
     await interaction.response.send_message(
-        f"✅ Regras do servidor enviadas em {destino.mention}!", ephemeral=True
+        TX("cmd_postar_regras:resposta:c8cd3934", f"✅ Regras do servidor enviadas em {destino.mention}!", destino=destino.mention), ephemeral=True
     )
 
 
@@ -3009,7 +3001,7 @@ async def cmd_mensagem(
     destino = canal or interaction.channel
     if not isinstance(destino, discord.TextChannel):
         await interaction.response.send_message(
-            "❌ Canal inválido para enviar mensagem.", ephemeral=True
+            TX("cmd_mensagem:resposta:623440fd", "❌ Canal inválido para enviar mensagem."), ephemeral=True
         )
         return
 
@@ -3019,7 +3011,7 @@ async def cmd_mensagem(
             sid = int(figurinha_id.strip())
         except ValueError:
             await interaction.response.send_message(
-                "❌ ID de figurinha inválido. Use apenas números (ex: `1234567890123456789`).",
+                TX("cmd_mensagem:resposta:aa7cedc3", "❌ ID de figurinha inválido. Use apenas números (ex: `1234567890123456789`)."),
                 ephemeral=True,
             )
             return
@@ -3037,7 +3029,7 @@ async def cmd_mensagem(
             stickers_para_enviar.append(sticker_obj)
         else:
             await interaction.response.send_message(
-                "❌ Não encontrei essa figurinha (sticker) para o bot enviar.",
+                TX("cmd_mensagem:resposta:77cf691a", "❌ Não encontrei essa figurinha (sticker) para o bot enviar."),
                 ephemeral=True,
             )
             return
@@ -3046,7 +3038,7 @@ async def cmd_mensagem(
 
     if not texto and not stickers_para_enviar and not arquivo_discord:
         await interaction.response.send_message(
-            "❌ Informe um **texto/emoji**, um **ID de figurinha** ou um **arquivo**.",
+            TX("cmd_mensagem:resposta:6d56cbd5", "❌ Informe um **texto/emoji**, um **ID de figurinha** ou um **arquivo**."),
             ephemeral=True,
         )
         return
@@ -3060,7 +3052,7 @@ async def cmd_mensagem(
         ),
     )
     await interaction.response.send_message(
-        f"✅ Enviado em {destino.mention}!", ephemeral=True
+        TX("cmd_mensagem:resposta:7884edb1", f"✅ Enviado em {destino.mention}!", destino=destino.mention), ephemeral=True
     )
 
 # ==============================================================================
@@ -3086,14 +3078,14 @@ async def cmd_imagem_feedback(
     )
     if not isinstance(destino, discord.TextChannel):
         await interaction.response.send_message(
-            "❌ Canal de feedback não encontrado.", ephemeral=True
+            TX("cmd_imagem_feedback:resposta:8db9d360", "❌ Canal de feedback não encontrado."), ephemeral=True
         )
         return
 
     await interaction.response.defer(ephemeral=True)
     await reenviar_sticky_feedback(destino)
     await interaction.followup.send(
-        f"✅ Imagem de feedback enviada/atualizada em {destino.mention}!",
+        TX("cmd_imagem_feedback:resposta:8ff74fd5", f"✅ Imagem de feedback enviada/atualizada em {destino.mention}!", destino=destino.mention),
         ephemeral=True,
     )
     
@@ -3101,18 +3093,9 @@ async def cmd_imagem_feedback(
 # ==============================================================================
 # 🎫 PAINEL & FORMULÁRIO DE SUPORTE (IGUAL À IMAGEM + EMBED PERSONALIZADO)
 # ==============================================================================
-OPCOES_MOTIVO_SUPORTE = [
-    ("Suporte geral", "Opções não citadas abaixo"),
-    ("Denúncias", "venha com provas."),
-    ("Parcerias", "Veja os requisitos."),
-    ("intermediário/mid", "não negociei sozinho."),
-    ("Recompensas", "Resgatar Sorteio e eventos."),
-]
-
-
 def montar_embed_painel_suporte(usar_anexo: bool = False) -> discord.Embed:
     embed = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("montar_embed_painel_suporte:descricao:09eb76ef", (modelo_texto_2(
             "SUPORTE",
             "ATENDIMENTO",
             "Precisa de ajuda? Abra um atendimento abaixo.",
@@ -3123,7 +3106,7 @@ def montar_embed_painel_suporte(usar_anexo: bool = False) -> discord.Embed:
                 "Sugestões & Suporte Geral ﹒ dúvidas, ideias ou problemas.",
                 "Não abra tickets sem motivo; atendimentos ociosos podem ser fechados.",
             ],
-        )
+        )))
     )
     if usar_anexo:
         embed.set_image(url="attachment://banner_suporte.png")
@@ -3156,7 +3139,7 @@ async def _criar_canal_ticket_suporte(
     guild = interaction.guild
     if not guild:
         await interaction.response.send_message(
-            "❌ Este formulário só funciona em um servidor.", ephemeral=True
+            TX("_criar_canal_ticket_suporte:resposta:e7652ba0", "❌ Este formulário só funciona em um servidor."), ephemeral=True
         )
         return
 
@@ -3184,10 +3167,7 @@ async def _criar_canal_ticket_suporte(
             read_messages=True, send_messages=True, attach_files=True
         )
 
-    slug_motivo = re.sub(
-        r"[^a-z0-9]+", "-", motivo_escolhido.lower()
-    ).strip("-")
-    nome_canal = f"🍒・{slug_motivo}-{interaction.user.name}"[:100]
+    nome_canal = CANTINHO.nome_ticket("canal_suporte", interaction.user, motivo=motivo_escolhido)
 
     canal_ticket = await guild.create_text_channel(
         name=nome_canal,
@@ -3200,14 +3180,14 @@ async def _criar_canal_ticket_suporte(
         await registrar_abertura_ticket_mensal(interaction.user, canal_ticket)
 
     embed_suporte = discord.Embed(
-        description=modelo_texto_2(
+        description=TX("_criar_canal_ticket_suporte:descricao:dc1fffa9", (modelo_texto_2(
             "SUPORTE",
             "ATENDIMENTO",
             f"Olá {interaction.user.mention}, seja bem-vindo(a) ao seu atendimento! Nossa equipe já foi notificada.",
             [f"Motivo da abertura: {motivo_escolhido}"],
-        )
+        )), user=interaction.user.mention, motivo=motivo_escolhido)
     )
-    embed_suporte.set_footer(text="Boo Tao Services • Suporte")
+    embed_suporte.set_footer(text=TX("_criar_canal_ticket_suporte:rodape:f12f694b", "Boo Tao Services • Suporte"))
 
     mencoes = " ".join(c.mention for c in (cargo_owner, cargo_adm) if c)
     msg_suporte = await canal_ticket.send(
@@ -3222,22 +3202,15 @@ async def _criar_canal_ticket_suporte(
         pass
 
     await interaction.followup.send(
-        f"✅ Ticket de suporte criado em {canal_ticket.mention}!", ephemeral=True
+        TX("_criar_canal_ticket_suporte:resposta:ba0910c0", f"✅ Ticket de suporte criado em {canal_ticket.mention}!", ticket=canal_ticket.mention), ephemeral=True
     )
 
 
 class SelectMotivoSuporte(discord.ui.Select):
     def __init__(self):
-        options = [
-            discord.SelectOption(
-                label=titulo,
-                description=subtitulo,
-                value=titulo,
-            )
-            for titulo, subtitulo in OPCOES_MOTIVO_SUPORTE
-        ]
+        options = CANTINHO.opcoes("motivos")
         super().__init__(
-            placeholder="» . ’▯ . Motivo da abertura *",
+            placeholder=TX("SelectMotivoSuporte.__init__:placeholder:2da51eec", "» . ’▯ . Motivo da abertura *"),
             min_values=1,
             max_values=1,
             options=options,
@@ -3248,7 +3221,7 @@ class SelectMotivoSuporte(discord.ui.Select):
         view: FormularioSuporteSelectView = self.view  # type: ignore
         view.motivo_selecionado = self.values[0]
         await interaction.response.edit_message(
-            content=f"✨ Motivo selecionado: **{view.motivo_selecionado}**. Agora clique em **Enviar** abaixo!",
+            content=TX("SelectMotivoSuporte.callback:resposta:165e481a", f"✨ Motivo selecionado: **{view.motivo_selecionado}**. Agora clique em **Enviar** abaixo!", motivo=view.motivo_selecionado),
             view=view,
         )
 
@@ -3256,7 +3229,7 @@ class SelectMotivoSuporte(discord.ui.Select):
 class BotaoEnviarSuporte(discord.ui.Button):
     def __init__(self):
         super().__init__(
-            label="Enviar",
+            label=TX("BotaoEnviarSuporte.__init__:botao:bd2918eb", "Enviar"),
             emoji="✅",
             style=discord.ButtonStyle.success,
             custom_id="btn_enviar_suporte_damsalette",
@@ -3266,7 +3239,7 @@ class BotaoEnviarSuporte(discord.ui.Button):
         view: FormularioSuporteSelectView = self.view  # type: ignore
         if not view.motivo_selecionado:
             await interaction.response.send_message(
-                "❌ Selecione uma opção no menu acima antes de clicar em **Enviar**!",
+                TX("BotaoEnviarSuporte.callback:resposta:423d1074", "❌ Selecione uma opção no menu acima antes de clicar em **Enviar**!"),
                 ephemeral=True,
             )
             return
@@ -3296,7 +3269,7 @@ class PainelSuporteView(discord.ui.View):
     ):
         embed_escolha = discord.Embed(
             description=(
-                "**» . ’▯ . Motivo da abertura `*`\n\n"
+                TX("PainelSuporteView.btn_abrir_suporte:descricao:4479c5c5", ("**» . ’▯ . Motivo da abertura `*`\n\n"
                 "🔘 **Suporte geral**\n"
                 "-# Opções não citadas abaixo\n\n"
                 "🔘 **Denúncias**\n"
@@ -3306,9 +3279,9 @@ class PainelSuporteView(discord.ui.View):
                 "🔘 **intermediário/mid**\n"
                 "-# não negociei sozinho.\n\n"
                 "🔘 **Recompensas**\n"
-                "-# Resgatar Sorteio e eventos.**"
+                "-# Resgatar Sorteio e eventos.**"))
             ),
-            color=COR_VERMELHO,
+            color=TXC("PainelSuporteView.btn_abrir_suporte:cor:1", COR_VERMELHO),
         )
         await interaction.response.send_message(
             embed=embed_escolha,
@@ -3328,7 +3301,7 @@ async def cmd_suporte(
 ):
     if not usuario_eh_equipe(interaction):
         await interaction.response.send_message(
-            "❌ Apenas a **dona** e a **equipe** podem enviar o painel de `/suporte`.",
+            TX("cmd_suporte:resposta:6fb6b9a8", "❌ Apenas a **dona** e a **equipe** podem enviar o painel de `/suporte`."),
             ephemeral=True,
         )
         return
@@ -3336,7 +3309,7 @@ async def cmd_suporte(
     destino = canal or interaction.channel
     if not isinstance(destino, discord.abc.Messageable):
         await interaction.response.send_message(
-            "❌ Canal inválido para enviar o painel.", ephemeral=True
+            TX("cmd_suporte:resposta:628e8fe0", "❌ Canal inválido para enviar o painel."), ephemeral=True
         )
         return
 
@@ -3357,7 +3330,7 @@ async def cmd_suporte(
 
     mencao = destino.mention if hasattr(destino, "mention") else "o canal atual"
     await interaction.followup.send(
-        f"✅ Painel de suporte enviado em {mencao}!", ephemeral=True
+        TX("cmd_suporte:resposta:df2b2564", f"✅ Painel de suporte enviado em {mencao}!", mencao=mencao), ephemeral=True
     )
 
 
@@ -3483,7 +3456,7 @@ async def cmd_calculadora(
         else:
             if not valor:
                 await interaction.response.send_message(
-                    "❌ Informe o `valor` (ou use o campo `expressao`).", ephemeral=True
+                    TX("cmd_calculadora:resposta:899fdc46", "❌ Informe o `valor` (ou use o campo `expressao`)."), ephemeral=True
                 )
                 return
             base = _calc_parse_numero(valor)
@@ -3506,7 +3479,7 @@ async def cmd_calculadora(
                 d = _calc_parse_numero(dividir)
                 if d == 0:
                     await interaction.response.send_message(
-                        "❌ Não dá pra dividir por zero.", ephemeral=True
+                        TX("cmd_calculadora:resposta:cdf98632", "❌ Não dá pra dividir por zero."), ephemeral=True
                     )
                     return
                 atual /= d
@@ -3530,39 +3503,39 @@ async def cmd_calculadora(
                 restante = base - atual
     except ZeroDivisionError:
         await interaction.response.send_message(
-            "❌ Não dá pra dividir por zero.", ephemeral=True
+            TX("cmd_calculadora:resposta:cdf98632", "❌ Não dá pra dividir por zero."), ephemeral=True
         )
         return
     except (ValueError, SyntaxError, OverflowError, TypeError):
         await interaction.response.send_message(
-            "❌ Não entendi algum número ou a conta. Exemplos: `10000`, `1.500,50`, `32,5`, `2k`.",
+            TX("cmd_calculadora:resposta:6c4c07a7", "❌ Não entendi algum número ou a conta. Exemplos: `10000`, `1.500,50`, `32,5`, `2k`."),
             ephemeral=True,
         )
         return
 
     linhas = [
-        "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CAL__CULA__DORA⠀﹒<:__:1529714692522639440>",
+        TX("cmd_calculadora:descricao:393aec67", "**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CAL__CULA__DORA⠀﹒<:__:1529714692522639440>"),
         *[f"-# ꣑९⠀﹒⠀↷⠀﹒⠀{p}" for p in passos],
         "",
-        "`01`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Resultado:",
-        f"-# ꣑९⠀﹒⠀↷⠀﹒⠀`{_calc_fmt(atual)}`",
+        TX("cmd_calculadora:descricao:4ea47dc7", "`01`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Resultado:"),
+        TX("cmd_calculadora:descricao:3e209fc6", f"-# ꣑९⠀﹒⠀↷⠀﹒⠀`{_calc_fmt(atual)}`", atual=_calc_fmt(atual)),
     ]
     if equivale is not None:
         linhas += [
-            "`02`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Equivale a:",
-            f"-# ꣑९⠀﹒⠀↷⠀﹒⠀`{_calc_fmt(equivale)}%` do valor",
+            TX("cmd_calculadora:descricao:a2903585", "`02`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Equivale a:"),
+            TX("cmd_calculadora:descricao:eaedbc46", f"-# ꣑९⠀﹒⠀↷⠀﹒⠀`{_calc_fmt(equivale)}%` do valor", equivale=_calc_fmt(equivale)),
         ]
     if restante is not None:
         linhas += [
-            "`03`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Restante (valor − resultado):",
-            f"-# ꣑९⠀﹒⠀↷⠀﹒⠀`{_calc_fmt(restante)}`",
+            TX("cmd_calculadora:descricao:86323218", "`03`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Restante (valor − resultado):"),
+            TX("cmd_calculadora:descricao:1d31372e", f"-# ꣑९⠀﹒⠀↷⠀﹒⠀`{_calc_fmt(restante)}`", restante=_calc_fmt(restante)),
         ]
     linhas += [
-        "︶͏⏝︶͏⏝︶͏⏝︶⏝︶",
-        "   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**",
+        TX("cmd_calculadora:descricao:70dd66df", "︶͏⏝︶͏⏝︶͏⏝︶⏝︶"),
+        TX("cmd_calculadora:descricao:71d8f5d9", "   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"),
     ]
-    embed = discord.Embed(description="\n".join(linhas), color=COR_VERMELHO)
-    embed.set_footer(text="Boo Tao Services • Calculadora")
+    embed = discord.Embed(description="\n".join(linhas), color=TXC("cmd_calculadora:cor:1", COR_VERMELHO))
+    embed.set_footer(text=TX("cmd_calculadora:rodape:5eedf285", "Boo Tao Services • Calculadora"))
     await interaction.response.send_message(embed=embed)
 
 
@@ -3639,14 +3612,14 @@ async def _postar_log_convite(guild: discord.Guild, embed: discord.Embed):
 
 
 def _embed_log_convite(titulo: str, linhas: list[tuple[str, str]]) -> discord.Embed:
-    corpo = [f"**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀{titulo}⠀﹒<:__:1529714692522639440>"]
+    corpo = [TX("_embed_log_convite:descricao:6d384b2e", f"**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀{titulo}⠀﹒<:__:1529714692522639440>", titulo=titulo)]
     for i, (rotulo, valor) in enumerate(linhas, start=1):
-        corpo.append(f"`0{i}`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀{rotulo}:")
-        corpo.append(f"-# ꣑९⠀﹒⠀↷⠀﹒⠀{valor}")
-    corpo.append("︶͏⏝︶͏⏝︶͏⏝︶⏝︶")
-    corpo.append("   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**")
-    emb = discord.Embed(description="\n".join(corpo), color=COR_VERMELHO)
-    emb.set_footer(text="Boo Tao Services • Convites")
+        corpo.append(TX("_embed_log_convite:descricao:5e18d010", f"`0{i}`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀{rotulo}:", numero=i, rotulo=rotulo))
+        corpo.append(TX("_embed_log_convite:descricao:bdf13ec8", f"-# ꣑९⠀﹒⠀↷⠀﹒⠀{valor}", valor=valor))
+    corpo.append(TX("_embed_log_convite:descricao:70dd66df", "︶͏⏝︶͏⏝︶͏⏝︶⏝︶"))
+    corpo.append(TX("_embed_log_convite:descricao:71d8f5d9", "   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"))
+    emb = discord.Embed(description="\n".join(corpo), color=TXC("_embed_log_convite:cor:1", COR_VERMELHO))
+    emb.set_footer(text=TX("_embed_log_convite:rodape:2f543520", "Boo Tao Services • Convites"))
     return emb
 
 
@@ -3748,7 +3721,7 @@ async def _log_convite_membro(member: discord.Member):
 
     embed = discord.Embed(
         description=(
-            f"**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀LOG DE CONVITE⠀﹒<:__:1529714692522639440>\n"
+            TX("_log_convite_membro:descricao:283a91f7", (f"**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀LOG DE CONVITE⠀﹒<:__:1529714692522639440>\n"
             f"`01`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Membro:\n"
             f"-# ꣑९⠀﹒⠀↷⠀﹒⠀{member.mention} (`{member.id}`)\n"
             f"`02`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Convidado por:\n"
@@ -3758,12 +3731,12 @@ async def _log_convite_membro(member: discord.Member):
             f"`04`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Conta criada:\n"
             f"-# ꣑९⠀﹒⠀↷⠀﹒⠀{discord.utils.format_dt(member.created_at, 'R')}\n"
             f"︶͏⏝︶͏⏝︶͏⏝︶⏝︶\n"
-            f"   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"
+            f"   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**"), membro=member.mention, member_id=member.id, convidado_por=convidado_por, convite=convite_txt, tempo=discord.utils.format_dt(member.created_at, 'R'))
         ),
-        color=COR_VERMELHO,
+        color=TXC("_log_convite_membro:cor:1", COR_VERMELHO),
     )
     embed.set_thumbnail(url=member.display_avatar.url)
-    embed.set_footer(text=f"Boo Tao Services • Membros: {guild.member_count}")
+    embed.set_footer(text=TX("_log_convite_membro:rodape:45680aa5", f"Boo Tao Services • Membros: {guild.member_count}", membros=guild.member_count))
     try:
         await canal_logs.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
     except (discord.Forbidden, discord.HTTPException) as e:
@@ -3846,7 +3819,7 @@ async def _json_enviar(
         dados = json.loads(texto)
     except json.JSONDecodeError as e:
         await interaction.followup.send(
-            f"❌ JSON inválido: {e.msg} (linha {e.lineno}, coluna {e.colno}).",
+            TX("_json_enviar:resposta:38f0bcfa", f"❌ JSON inválido: {e.msg} (linha {e.lineno}, coluna {e.colno}).", erro=e.msg, linha=e.lineno, coluna=e.colno),
             ephemeral=True,
         )
         return
@@ -3854,12 +3827,12 @@ async def _json_enviar(
     try:
         conteudo, embeds, view, avisos = _json_montar(dados)
     except (ValueError, TypeError, KeyError, AttributeError) as e:
-        await interaction.followup.send(f"❌ Não consegui montar a mensagem: {e}", ephemeral=True)
+        await interaction.followup.send(TX("_json_enviar:resposta:5396c97c", f"❌ Não consegui montar a mensagem: {e}", erro=e), ephemeral=True)
         return
 
     if not conteudo and not embeds:
         await interaction.followup.send(
-            "❌ O JSON não tem `content` nem `embeds` para enviar.", ephemeral=True
+            TX("_json_enviar:resposta:75ad3ed6", "❌ O JSON não tem `content` nem `embeds` para enviar."), ephemeral=True
         )
         return
 
@@ -3867,30 +3840,30 @@ async def _json_enviar(
         await destino.send(content=conteudo, embeds=embeds, view=view)
     except discord.Forbidden:
         await interaction.followup.send(
-            "❌ Não tenho permissão para enviar nesse canal.", ephemeral=True
+            TX("_json_enviar:resposta:148d1161", "❌ Não tenho permissão para enviar nesse canal."), ephemeral=True
         )
         return
     except discord.HTTPException as e:
         await interaction.followup.send(
-            f"❌ O Discord recusou a mensagem: {str(e.text)[:400]}", ephemeral=True
+            TX("_json_enviar:resposta:c08a23f0", f"❌ O Discord recusou a mensagem: {str(e.text)[:400]}", trecho=str(e.text)[:400]), ephemeral=True
         )
         return
 
     mencao = destino.mention if hasattr(destino, "mention") else "o canal"
-    resposta = f"✅ Mensagem enviada em {mencao}!"
+    resposta = TX("_json_enviar:resposta:419cb604", f"✅ Mensagem enviada em {mencao}!", mencao=mencao)
     if avisos:
-        resposta += "\n" + "\n".join(f"⚠️ {a}" for a in avisos[:5])
+        resposta += "\n" + "\n".join(TX("_json_enviar:resposta:656bb953", f"⚠️ {a}", aviso=a) for a in avisos[:5])
     await interaction.followup.send(resposta, ephemeral=True)
 
 
 class JsonEmbedModal(discord.ui.Modal):
     def __init__(self, destino: discord.abc.Messageable):
-        super().__init__(title="Criar mensagem via JSON")
+        super().__init__(title=TX("JsonEmbedModal.__init__:janela:fdb98142", "Criar mensagem via JSON"))
         self.destino = destino
         self.json_texto = discord.ui.TextInput(
-            label="JSON (embeds / components)",
+            label=TX("JsonEmbedModal.__init__:campo:0ba0a599", "JSON (embeds / components)"),
             style=discord.TextStyle.paragraph,
-            placeholder='{"embeds":[{"description":"oi","color":14173432}]}',
+            placeholder=TX("JsonEmbedModal.__init__:dica:aef12b20", '{"embeds":[{"description":"oi","color":14173432}]}'),
             required=True,
             max_length=4000,
         )
@@ -3916,13 +3889,13 @@ async def cmd_json(
 ):
     destino = canal or interaction.channel
     if not isinstance(destino, discord.abc.Messageable):
-        await interaction.response.send_message("❌ Canal inválido.", ephemeral=True)
+        await interaction.response.send_message(TX("cmd_json:resposta:2df4be00", "❌ Canal inválido."), ephemeral=True)
         return
 
     if arquivo is not None:
         if arquivo.size > 300_000:
             await interaction.response.send_message(
-                "❌ Arquivo grande demais (máx. 300 KB).", ephemeral=True
+                TX("cmd_json:resposta:5fd1e988", "❌ Arquivo grande demais (máx. 300 KB)."), ephemeral=True
             )
             return
         texto = (await arquivo.read()).decode("utf-8-sig", errors="replace")
@@ -4112,11 +4085,11 @@ async def cmd_limpar_cores(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     removidas = await limpar_cores_orfas()
     ok, falhas = await atualizar_paineis_cores()
-    texto = f"🧹 {removidas} cor(es) com cargo apagado removida(s).\n"
-    texto += f"✅ {ok} painel(is) atualizado(s)."
+    texto = TX("cmd_limpar_cores:resposta:7f912d9e", f"🧹 {removidas} cor(es) com cargo apagado removida(s).\n", removidas=removidas)
+    texto += TX("cmd_limpar_cores:resposta:ddb32d36", f"✅ {ok} painel(is) atualizado(s).", feitos=ok)
     if falhas:
-        texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
-    texto += f"\n📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES}"
+        texto += TX("cmd_limpar_cores:resposta:afd4a8e9", f"\n⚠️ {falhas} painel(is) não consegui atualizar.", falhas=falhas)
+    texto += TX("cmd_limpar_cores:resposta:26053c82", f"\n📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES}", cargos_cores=len(CARGOS_CORES))
     await interaction.followup.send(texto, ephemeral=True)
 
 
@@ -4321,7 +4294,7 @@ class CoresSelect(discord.ui.Select):
             for cargo_id, nome in cores_do_grupo(grupo)
         ]
         if not options:  # o Discord não aceita menu vazio
-            options = [discord.SelectOption(label="Nenhuma cor criada ainda", value="0")]
+            options = [discord.SelectOption(label=TX("CoresSelect.__init__:opcao:1cc9be92", "Nenhuma cor criada ainda"), value="0")]
         super().__init__(
             placeholder=texto_do_menu(grupo),
             min_values=1,
@@ -4336,14 +4309,14 @@ class CoresSelect(discord.ui.Select):
         membro = interaction.user
         if not guild or not isinstance(membro, discord.Member):
             await interaction.response.send_message(
-                "❌ Só funciona dentro do servidor.", ephemeral=True
+                TX("CoresSelect.callback:resposta:7ebca420", "❌ Só funciona dentro do servidor."), ephemeral=True
             )
             return
 
         cargo = guild.get_role(int(self.values[0]))
         if cargo is None or self.values[0] == "0":
             await interaction.response.send_message(
-                "❌ Esse cargo de cor não existe mais.", ephemeral=True
+                TX("CoresSelect.callback:resposta:c5e49d93", "❌ Esse cargo de cor não existe mais."), ephemeral=True
             )
             return
 
@@ -4353,19 +4326,19 @@ class CoresSelect(discord.ui.Select):
         try:
             if cargo in membro.roles:
                 await membro.remove_roles(cargo, reason="Cores: removeu a cor")
-                aviso = f"🗑️ Cor {cargo.mention} removida."
+                aviso = TX("CoresSelect.callback:resposta:23af4980", f"🗑️ Cor {cargo.mention} removida.", cargo=cargo.mention)
             else:
                 if outras:
                     await membro.remove_roles(*outras, reason="Cores: trocou de cor")
                 await membro.add_roles(cargo, reason="Cores: escolheu a cor")
-                aviso = f"✨ Cor {cargo.mention} aplicada!"
+                aviso = TX("CoresSelect.callback:resposta:1ddad640", f"✨ Cor {cargo.mention} aplicada!", cargo=cargo.mention)
         except discord.Forbidden:
             aviso = (
-                "❌ Não tenho permissão para mexer nesse cargo. "
-                "Coloque o cargo do bot acima dos cargos de cor."
+                TX("CoresSelect.callback:resposta:fb50a7f9", ("❌ Não tenho permissão para mexer nesse cargo. "
+                "Coloque o cargo do bot acima dos cargos de cor."))
             )
         except discord.HTTPException:
-            aviso = "❌ Deu erro ao trocar a cor, tente de novo."
+            aviso = TX("CoresSelect.callback:resposta:bff6ae75", "❌ Deu erro ao trocar a cor, tente de novo.")
         await interaction.followup.send(
             aviso, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
@@ -4398,13 +4371,13 @@ async def cmd_cores(
     destino = canal or interaction.channel
     if not isinstance(destino, discord.abc.Messageable):
         await interaction.response.send_message(
-            "❌ Canal inválido para enviar o painel.", ephemeral=True
+            TX("cmd_cores:resposta:628e8fe0", "❌ Canal inválido para enviar o painel."), ephemeral=True
         )
         return
 
     if not CARGOS_CORES:
         await interaction.response.send_message(
-            "❌ Ainda não há cores. Crie a primeira com `/criar_cor` e depois use `/cores`.",
+            TX("cmd_cores:resposta:36777d02", "❌ Ainda não há cores. Crie a primeira com `/criar_cor` e depois use `/cores`."),
             ephemeral=True,
         )
         return
@@ -4414,7 +4387,7 @@ async def cmd_cores(
     await salvar_painel_cores(msg.id, msg.channel.id)
     mencao = destino.mention if hasattr(destino, "mention") else "o canal"
     await interaction.followup.send(
-        f"✅ Painel de cores enviado em {mencao}!", ephemeral=True
+        TX("cmd_cores:resposta:a147987b", f"✅ Painel de cores enviado em {mencao}!", mencao=mencao), ephemeral=True
     )
 
 
@@ -4445,7 +4418,7 @@ async def cmd_criar_cor(
     guild = interaction.guild
     if guild is None:
         await interaction.response.send_message(
-            "❌ Use este comando dentro do servidor.", ephemeral=True
+            TX("cmd_criar_cor:resposta:55090f38", "❌ Use este comando dentro do servidor."), ephemeral=True
         )
         return
 
@@ -4453,26 +4426,26 @@ async def cmd_criar_cor(
     try:
         cargo = await criar_cargo_cor(guild, nome, emoji, cor, adicionar_ao_painel, str(interaction.user), embed)
     except ValueError as e:
-        await interaction.followup.send(f"❌ {e}", ephemeral=True)
+        await interaction.followup.send(TX("cmd_criar_cor:resposta:343be5d6", f"❌ {e}", erro=e), ephemeral=True)
         return
     except discord.Forbidden:
-        await interaction.followup.send("❌ Não tenho permissão de **Gerenciar Cargos**.", ephemeral=True)
+        await interaction.followup.send(TX("cmd_criar_cor:resposta:37f826db", "❌ Não tenho permissão de **Gerenciar Cargos**."), ephemeral=True)
         return
     except discord.HTTPException as e:
-        await interaction.followup.send(f"❌ Erro ao criar o cargo: {e}", ephemeral=True)
+        await interaction.followup.send(TX("cmd_criar_cor:resposta:2d24b0bc", f"❌ Erro ao criar o cargo: {e}", erro=e), ephemeral=True)
         return
 
-    texto = f"✅ Cargo {cargo.mention} criado (`{cargo.name}`, cor `{cargo.color}`)."
+    texto = TX("cmd_criar_cor:resposta:3393ea25", f"✅ Cargo {cargo.mention} criado (`{cargo.name}`, cor `{cargo.color}`).", cargo=cargo.mention, nome_do_cargo=cargo.name, cargo_color=cargo.color)
     if adicionar_ao_painel:
         ok, falhas = await atualizar_paineis_cores()
-        texto += f"\n🎨 Adicionada ao painel de cores ({ok} painel(is) atualizado(s))."
+        texto += TX("cmd_criar_cor:resposta:63ea3a61", f"\n🎨 Adicionada ao painel de cores ({ok} painel(is) atualizado(s)).", feitos=ok)
         if ok == 0:
             texto += (
-                "\n⚠️ Nenhum painel salvo ainda. Envie um novo com `/cores` ou aponte "
-                "o antigo com `/editarpainel_cor` (opção `mensagem`)."
+                TX("cmd_criar_cor:resposta:edf56ea1", ("\n⚠️ Nenhum painel salvo ainda. Envie um novo com `/cores` ou aponte "
+                "o antigo com `/editarpainel_cor` (opção `mensagem`)."))
             )
         if falhas:
-            texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
+            texto += TX("cmd_criar_cor:resposta:afd4a8e9", f"\n⚠️ {falhas} painel(is) não consegui atualizar.", falhas=falhas)
     await interaction.followup.send(
         texto, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
     )
@@ -4498,12 +4471,12 @@ async def cmd_remover_cor(
     guild = interaction.guild
     if guild is None:
         await interaction.response.send_message(
-            "❌ Use este comando dentro do servidor.", ephemeral=True
+            TX("cmd_remover_cor:resposta:55090f38", "❌ Use este comando dentro do servidor."), ephemeral=True
         )
         return
     if not any(cid == cargo.id for cid, _ in CARGOS_CORES):
         await interaction.response.send_message(
-            "❌ Esse cargo não está no painel de cores. Escolha um cargo que apareça no menu do `/cores`.",
+            TX("cmd_remover_cor:resposta:f4b9b7cc", "❌ Esse cargo não está no painel de cores. Escolha um cargo que apareça no menu do `/cores`."),
             ephemeral=True,
         )
         return
@@ -4512,23 +4485,23 @@ async def cmd_remover_cor(
     nome_cargo = cargo.name
     await remover_cor_db(cargo.id)  # tira do menu e do embed
     ok, falhas = await atualizar_paineis_cores()
-    texto = f"🗑️ Cor **{nome_cargo}** removida do painel ({ok} painel(is) atualizado(s))."
+    texto = TX("cmd_remover_cor:resposta:ca5ff3cc", f"🗑️ Cor **{nome_cargo}** removida do painel ({ok} painel(is) atualizado(s)).", nome_cargo=nome_cargo, feitos=ok)
     if falhas:
-        texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
+        texto += TX("cmd_remover_cor:resposta:afd4a8e9", f"\n⚠️ {falhas} painel(is) não consegui atualizar.", falhas=falhas)
 
     if apagar_cargo:
         try:
             await cargo.delete(reason=f"/remover_cor por {interaction.user}")
-            texto += "\n🧹 Cargo apagado do servidor."
+            texto += TX("cmd_remover_cor:resposta:d90b1fa3", "\n🧹 Cargo apagado do servidor.")
         except discord.Forbidden:
             texto += (
-                "\n⚠️ Não consegui apagar o cargo. Coloque o cargo do bot acima dele "
-                "e dê a permissão **Gerenciar Cargos**."
+                TX("cmd_remover_cor:resposta:1c3fe9dd", ("\n⚠️ Não consegui apagar o cargo. Coloque o cargo do bot acima dele "
+                "e dê a permissão **Gerenciar Cargos**."))
             )
         except discord.HTTPException as e:
-            texto += f"\n⚠️ Erro ao apagar o cargo: {e}"
+            texto += TX("cmd_remover_cor:resposta:124e3483", f"\n⚠️ Erro ao apagar o cargo: {e}", erro=e)
     else:
-        texto += "\nO cargo continua no servidor."
+        texto += TX("cmd_remover_cor:resposta:cd867acc", "\nO cargo continua no servidor.")
     await interaction.followup.send(
         texto, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
     )
@@ -4584,8 +4557,8 @@ async def cmd_editar_painel_cor(
         )
         if ids is None:
             await interaction.followup.send(
-                "❌ Não entendi a `mensagem`. Mande o link da mensagem (botão direito → "
-                "Copiar link) ou o ID dela estando no mesmo canal.",
+                TX("cmd_editar_painel_cor:resposta:eccb2edf", ("❌ Não entendi a `mensagem`. Mande o link da mensagem (botão direito → "
+                "Copiar link) ou o ID dela estando no mesmo canal.")),
                 ephemeral=True,
             )
             return
@@ -4594,16 +4567,16 @@ async def cmd_editar_painel_cor(
             await canal.fetch_message(ids[1])
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             await interaction.followup.send(
-                "❌ Não achei essa mensagem (ou não tenho acesso).", ephemeral=True
+                TX("cmd_editar_painel_cor:resposta:6949f4e9", "❌ Não achei essa mensagem (ou não tenho acesso)."), ephemeral=True
             )
             return
         await salvar_painel_cores(ids[1], ids[0])
-        linhas.append("📌 Painel passou a ser acompanhado.")
+        linhas.append(TX("cmd_editar_painel_cor:resposta:59351404", "📌 Painel passou a ser acompanhado."))
 
     # 2) ação
     if acao.value in ("adicionar", "remover") and cargo is None:
         await interaction.followup.send(
-            "❌ Escolha o `cargo` para essa ação.", ephemeral=True
+            TX("cmd_editar_painel_cor:resposta:65227b12", "❌ Escolha o `cargo` para essa ação."), ephemeral=True
         )
         return
 
@@ -4612,7 +4585,7 @@ async def cmd_editar_painel_cor(
         try:
             grupo = GRUPO_DA_COR.get(cargo.id) or grupo_com_vaga()
         except ValueError as e:
-            await interaction.followup.send(f"❌ {e}", ephemeral=True)
+            await interaction.followup.send(TX("cmd_editar_painel_cor:resposta:343be5d6", f"❌ {e}", erro=e), ephemeral=True)
             return
 
         nome_final = (
@@ -4625,7 +4598,7 @@ async def cmd_editar_painel_cor(
         emoji_final = (emoji or "").strip() or emoji_atual
         if not emoji_valido(emoji_final):
             await interaction.followup.send(
-                "❌ Use um emoji normal (ex: 🍑). Emoji customizado não funciona no menu.",
+                TX("cmd_editar_painel_cor:resposta:adfc66b0", "❌ Use um emoji normal (ex: 🍑). Emoji customizado não funciona no menu."),
                 ephemeral=True,
             )
             return
@@ -4633,39 +4606,39 @@ async def cmd_editar_painel_cor(
             n.lower() == nome_final and cid != cargo.id for cid, n in CARGOS_CORES
         ):
             await interaction.followup.send(
-                f"❌ Já existe outra cor chamada **{nome_final}** no painel.",
+                TX("cmd_editar_painel_cor:resposta:ee7a131e", f"❌ Já existe outra cor chamada **{nome_final}** no painel.", nome_final=nome_final),
                 ephemeral=True,
             )
             return
 
         await salvar_cor_db(cargo.id, nome_final, emoji_final, grupo)
         verbo = "atualizada" if existente else "adicionada"
-        linhas.append(f"🎨 Cor {cargo.mention} {verbo}: {nome_padrao_cor(nome_final)}")
+        linhas.append(TX("cmd_editar_painel_cor:resposta:f21bb173", f"🎨 Cor {cargo.mention} {verbo}: {nome_padrao_cor(nome_final)}", cargo=cargo.mention, acao=verbo, nome_final=nome_padrao_cor(nome_final)))
 
     elif acao.value == "remover":
         if not any(cid == cargo.id for cid, _ in CARGOS_CORES):
             await interaction.followup.send(
-                "❌ Esse cargo não está no painel de cores.", ephemeral=True
+                TX("cmd_editar_painel_cor:resposta:52776c7e", "❌ Esse cargo não está no painel de cores."), ephemeral=True
             )
             return
         if len(CARGOS_CORES) <= 1:
             await interaction.followup.send(
-                "❌ O painel precisa ter pelo menos 1 cor.", ephemeral=True
+                TX("cmd_editar_painel_cor:resposta:6ba7a9b1", "❌ O painel precisa ter pelo menos 1 cor."), ephemeral=True
             )
             return
         await remover_cor_db(cargo.id)
-        linhas.append(f"🗑️ {cargo.mention} saiu do painel (o cargo continua no servidor).")
+        linhas.append(TX("cmd_editar_painel_cor:resposta:495704b7", f"🗑️ {cargo.mention} saiu do painel (o cargo continua no servidor).", cargo=cargo.mention))
 
     # 3) atualiza as mensagens
     ok, falhas = await atualizar_paineis_cores()
-    linhas.append(f"✅ {ok} painel(is) atualizado(s).")
+    linhas.append(TX("cmd_editar_painel_cor:resposta:ddb32d36", f"✅ {ok} painel(is) atualizado(s).", feitos=ok))
     if ok == 0:
         linhas.append(
-            "⚠️ Nenhum painel salvo. Envie um novo com `/cores` ou use a opção `mensagem`."
+            TX("cmd_editar_painel_cor:resposta:80ced90d", "⚠️ Nenhum painel salvo. Envie um novo com `/cores` ou use a opção `mensagem`.")
         )
     if falhas:
-        linhas.append(f"⚠️ {falhas} painel(is) não consegui atualizar.")
-    linhas.append(f"📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES}")
+        linhas.append(TX("cmd_editar_painel_cor:resposta:89096d0a", f"⚠️ {falhas} painel(is) não consegui atualizar.", falhas=falhas))
+    linhas.append(TX("cmd_editar_painel_cor:resposta:be4f701d", f"📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES}", cargos_cores=len(CARGOS_CORES)))
 
     await interaction.followup.send(
         "\n".join(linhas),
@@ -4690,18 +4663,18 @@ async def cmd_stats_farm(
 
     if farm is not None:
         s = stats.get(farm.id, {"pedidos": 0})
-        descricao = modelo_texto_2(
+        descricao = TX("cmd_stats_farm:descricao:5145200e", (modelo_texto_2(
             "STATS",
             "FARM",
             f"{farm.mention}",
             [
                 f"Pedidos pegos: `{s['pedidos']}`",
             ],
-        )
+        )), farm=farm.mention, plural=s['pedidos'])
     else:
         if not stats:
             await interaction.followup.send(
-                "📭 Ainda não há pedidos registrados. A contagem começa a valer a partir de agora.",
+                TX("cmd_stats_farm:resposta:f7467f1d", "📭 Ainda não há pedidos registrados. A contagem começa a valer a partir de agora."),
                 ephemeral=True,
             )
             return
@@ -4713,15 +4686,15 @@ async def cmd_stats_farm(
             linhas.append(
                 f"`{pos:02d}`﹒<@{farm_id}>⠀﹕⠀**{s['pedidos']}** pedidos"
             )
-        descricao = modelo_texto_2(
+        descricao = TX("cmd_stats_farm:descricao:06635811", (modelo_texto_2(
             "STATS",
             "FARMS",
             "Ranking de pedidos pegos.",
             linhas,
-        )
+        )), linhas=linhas)
 
-    embed = discord.Embed(description=descricao[:4096], color=COR_VERMELHO)
-    embed.set_footer(text="Boo Tao Services • Contagem desde o registro de pedidos")
+    embed = discord.Embed(description=descricao[:4096], color=TXC("cmd_stats_farm:cor:1", COR_VERMELHO))
+    embed.set_footer(text=TX("cmd_stats_farm:rodape:7c03a187", "Boo Tao Services • Contagem desde o registro de pedidos"))
     await interaction.followup.send(
         embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
     )
@@ -4823,7 +4796,7 @@ def mencao_canal(canal_id: int, fallback: str) -> str:
 def montar_embed_boost() -> discord.Embed:
     return discord.Embed(
         description=(
-            "**✿ᰍ⠀﹒⠀<a:v_bow:1580280726841204846> ⠀﹒⠀`B` `O` `O` `S` `T`⠀﹒⠀⩇⩇\n"
+            TX("montar_embed_boost:descricao:0a55db94", ("**✿ᰍ⠀﹒⠀<a:v_bow:1580280726841204846> ⠀﹒⠀`B` `O` `O` `S` `T`⠀﹒⠀⩇⩇\n"
             "𓄲⠀﹒⠀`🍄`१⠀﹒⠀REC__EBIDO__⠀﹒⠀❜୧\n"
             f"{SEP_TEXTO}\n"
             "### ✿꣑⠀﹒*❜*<a:hutao_bye_bye:1581120156568920186> ﹒Muito __obrigada__ pelo Boost﹒*!*!\n"
@@ -4832,7 +4805,7 @@ def montar_embed_boost() -> discord.Embed:
             "Obrigada por fazer parte da nossa comunidade﹒⠀*!*!⠀﹒⠀<:stardew_telefone:1581090438943871067> \n"
             f"{SEP_TEXTO}\n"
             "-# *!*!⠀﹒⠀\u034f𝜚⠀﹒⠀nf2u: damselette.y⠀﹒⠀\u034f✿१\n"
-            f"{DECOR_FECHO_B}"
+            f"{DECOR_FECHO_B}"))
         )
     )
 
@@ -4840,7 +4813,7 @@ def montar_embed_boost() -> discord.Embed:
 def montar_embed_seja_boost() -> discord.Embed:
     return discord.Embed(
         description=(
-            "**✿ᰍ⠀﹒⠀<a:v_bow:1580280726841204846> ⠀﹒⠀RECO__MPENSAS __⠀﹒⠀⩇⩇\n"
+            TX("montar_embed_seja_boost:descricao:38adc293", ("**✿ᰍ⠀﹒⠀<a:v_bow:1580280726841204846> ⠀﹒⠀RECO__MPENSAS __⠀﹒⠀⩇⩇\n"
             "𓄲⠀﹒⠀`🍄`१⠀﹒⠀`B` `O` `O` `S` `T` `S` ⠀﹒⠀❜୧\n"
             f"{SEP_TEXTO}\n"
             "### ✿꣑⠀﹒*❜*<a:hutao_bye_bye:1581120156568920186> ﹒Confira as __vantagens__ de dar Boost﹒*!*!\n"
@@ -4851,7 +4824,7 @@ def montar_embed_seja_boost() -> discord.Embed:
             "𓄲⠀﹒⠀`01`⠀﹒⠀<:v_lacinho:1580280717093503148> ⠀﹒⠀¹Boost: 5% OFF, cargo exclusivo, prioridade no atendimento e acesso duplo em sorteio﹒⠀*!*!⠀﹒⠀<:stardew_telefone:1581090438943871067> \n"
             "𓄲⠀﹒⠀`02`⠀﹒⠀<:v_lacinho:1580280717093503148> ⠀﹒⠀²Boosts: 10% OFF, cargo Booster II, prioridade especial, acesso triplo em sorteios e promoções exclusivas﹒*!*!\n"
             f"{SEP_TEXTO}\n"
-            f"{DECOR_FECHO_B}"
+            f"{DECOR_FECHO_B}"))
         )
     )
 
@@ -5091,7 +5064,7 @@ class PainelBotaoDinamico(
         botao = next((b for b in dados["botoes"] if b["id"] == self.bid), None)
         if not botao:
             await interaction.response.send_message(
-                "❌ Este botão não existe mais.", ephemeral=True
+                TX("PainelBotaoDinamico.callback:resposta:102de139", "❌ Este botão não existe mais."), ephemeral=True
             )
             return
 
@@ -5100,14 +5073,14 @@ class PainelBotaoDinamico(
 
         if acao == "mensagem_texto":
             await interaction.response.send_message(
-                texto or "\u200b", ephemeral=True
+                texto or TX("PainelBotaoDinamico.callback:resposta:c4d2c88b", "\u200b"), ephemeral=True
             )
             return
 
         if acao == "mensagem_embed":
             embed = discord.Embed(
                 title=(botao.get("titulo") or None),
-                description=(texto or "\u200b")[:4096],
+                description=(texto or TX("PainelBotaoDinamico.callback:descricao:c4d2c88b", "\u200b"))[:4096],
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
@@ -5117,7 +5090,7 @@ class PainelBotaoDinamico(
             return
 
         await interaction.response.send_message(
-            "❌ Este botão não tem uma ação configurada.", ephemeral=True
+            TX("PainelBotaoDinamico.callback:resposta:2f20e4db", "❌ Este botão não tem uma ação configurada."), ephemeral=True
         )
 
     async def _cargo(self, interaction: discord.Interaction, botao: dict, acao: str):
@@ -5125,12 +5098,12 @@ class PainelBotaoDinamico(
         cargo = interaction.guild.get_role(int(botao.get("cargo_id") or 0))
         if not isinstance(membro, discord.Member) or cargo is None:
             await interaction.response.send_message(
-                "❌ O cargo deste botão não foi encontrado.", ephemeral=True
+                TX("PainelBotaoDinamico._cargo:resposta:7d1a65f7", "❌ O cargo deste botão não foi encontrado."), ephemeral=True
             )
             return
         if cargo.permissions.administrator:
             await interaction.response.send_message(
-                "❌ Por segurança, botões não podem entregar cargos de administrador.",
+                TX("PainelBotaoDinamico._cargo:resposta:c744fe80", "❌ Por segurança, botões não podem entregar cargos de administrador."),
                 ephemeral=True,
             )
             return
@@ -5140,27 +5113,27 @@ class PainelBotaoDinamico(
         try:
             if tem and acao == "cargo_dar":
                 await interaction.response.send_message(
-                    f"✅ Você já tem o cargo {cargo.mention}.",
+                    TX("PainelBotaoDinamico._cargo:resposta:cc9b12b4", f"✅ Você já tem o cargo {cargo.mention}.", cargo=cargo.mention),
                     ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 return
             if tem and acao == "cargo_alternar":
                 await membro.remove_roles(cargo, reason="Botão de painel (alternar)")
-                resposta = f"➖ Cargo {cargo.mention} removido."
+                resposta = TX("PainelBotaoDinamico._cargo:resposta:5fe17bc0", f"➖ Cargo {cargo.mention} removido.", cargo=cargo.mention)
             else:
                 await membro.add_roles(cargo, reason="Botão de painel")
-                resposta = confirmacao or f"✅ Você recebeu o cargo {cargo.mention}!"
+                resposta = confirmacao or TX("PainelBotaoDinamico._cargo:resposta:bbebe4ab", f"✅ Você recebeu o cargo {cargo.mention}!", cargo=cargo.mention)
         except discord.Forbidden:
             await interaction.response.send_message(
-                "❌ Não consigo mexer nesse cargo. Coloque o cargo do bot **acima** dele "
-                "e dê a permissão *Gerenciar Cargos*.",
+                TX("PainelBotaoDinamico._cargo:resposta:70c88198", ("❌ Não consigo mexer nesse cargo. Coloque o cargo do bot **acima** dele "
+                "e dê a permissão *Gerenciar Cargos*.")),
                 ephemeral=True,
             )
             return
         except discord.HTTPException:
             await interaction.response.send_message(
-                "❌ Não deu para atualizar seu cargo agora. Tente de novo.",
+                TX("PainelBotaoDinamico._cargo:resposta:de0625c5", "❌ Não deu para atualizar seu cargo agora. Tente de novo."),
                 ephemeral=True,
             )
             return
@@ -5209,17 +5182,17 @@ def embed_setup_painel(slot: int, dados: dict, aviso: str | None = None) -> disc
         publicado = "ainda não publicado"
 
     descricao = (
-        f"**Embed**\n"
+        TX("embed_setup_painel:descricao:6bad18f2", (f"**Embed**\n"
         f"⪩⠀Título: {dados.get('titulo') or '—'}\n"
         f"⪩⠀Descrição: {len(dados.get('descricao') or '')} caracteres\n"
         f"⪩⠀Imagem: {'sim' if dados.get('imagem') else 'não'} • "
         f"Thumbnail: {'sim' if dados.get('thumbnail') else 'não'}\n\n"
         f"**Botões ({len(dados['botoes'])}/{MAX_BOTOES_PAINEL})**\n{lista}\n\n"
-        f"**Publicado em:** {publicado}"
+        f"**Publicado em:** {publicado}"), valor=dados.get('titulo') or '—', valor2=len(dados.get('descricao') or ''), valor3='sim' if dados.get('imagem') else 'não', valor4='sim' if dados.get('thumbnail') else 'não', pagamento=len(dados['botoes']), lista=lista, publicado=publicado)
     )
     if aviso:
         descricao = f"{aviso}\n\n{descricao}"
-    return discord.Embed(title=f"Setup Tabelas {slot}", description=descricao[:4096])
+    return discord.Embed(title=TX("embed_setup_painel:titulo:8738d6cc", f"Setup Tabelas {slot}", slot=slot), description=descricao[:4096])
 
 
 class _CtxPainel:
@@ -5244,7 +5217,7 @@ class _ViewDoDono(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.owner_id:
             await interaction.response.send_message(
-                "❌ Este painel é de quem usou o comando.", ephemeral=True
+                TX("_ViewDoDono.interaction_check:resposta:5fb51eb9", "❌ Este painel é de quem usou o comando."), ephemeral=True
             )
             return False
         return True
@@ -5255,32 +5228,32 @@ class ModalEmbedPainel(discord.ui.Modal, title="Editar embed"):
         super().__init__()
         self.ctx = ctx
         self.titulo = discord.ui.TextInput(
-            label="Título (opcional)",
+            label=TX("ModalEmbedPainel.__init__:campo:1aa89257", "Título (opcional)"),
             default=(dados.get("titulo") or "")[:256],
             required=False,
             max_length=256,
         )
         self.descricao = discord.ui.TextInput(
-            label="Descrição (aceita a decoração/emojis)",
+            label=TX("ModalEmbedPainel.__init__:campo:4c7ef474", "Descrição (aceita a decoração/emojis)"),
             style=discord.TextStyle.paragraph,
             default=(dados.get("descricao") or "")[:4000],
             required=True,
             max_length=4000,
         )
         self.imagem = discord.ui.TextInput(
-            label="Imagem grande (link, opcional)",
+            label=TX("ModalEmbedPainel.__init__:campo:dd5968ae", "Imagem grande (link, opcional)"),
             default=(dados.get("imagem") or "")[:400],
             required=False,
             max_length=400,
         )
         self.thumbnail = discord.ui.TextInput(
-            label="Thumbnail (link, opcional)",
+            label=TX("ModalEmbedPainel.__init__:campo:ffaa8b74", "Thumbnail (link, opcional)"),
             default=(dados.get("thumbnail") or "")[:400],
             required=False,
             max_length=400,
         )
         self.rodape = discord.ui.TextInput(
-            label="Rodapé (opcional)",
+            label=TX("ModalEmbedPainel.__init__:campo:6aff8cb9", "Rodapé (opcional)"),
             default=(dados.get("rodape") or "")[:200],
             required=False,
             max_length=200,
@@ -5307,7 +5280,7 @@ class ModalBotaoPainel(discord.ui.Modal):
         cargo_id: int = 0,
         existente: dict | None = None,
     ):
-        super().__init__(title="Editar botão" if existente else "Novo botão")
+        super().__init__(title=TX("ModalBotaoPainel.__init__:janela:f80b70d2", "Editar botão") if existente else TX("ModalBotaoPainel.__init__:janela:760508e3", "Novo botão"))
         self.ctx = ctx
         self.acao = acao
         self.cargo_id = cargo_id
@@ -5315,27 +5288,27 @@ class ModalBotaoPainel(discord.ui.Modal):
         ex = existente or {}
 
         self.label = discord.ui.TextInput(
-            label="Nome do botão",
+            label=TX("ModalBotaoPainel.__init__:campo:d2f0f252", "Nome do botão"),
             default=(ex.get("label") or "")[:80],
             required=False,
             max_length=80,
         )
         self.emoji = discord.ui.TextInput(
-            label="Emoji do botão (opcional)",
-            placeholder="Ex.: 🔥 ou <:nome:123456789>",
+            label=TX("ModalBotaoPainel.__init__:campo:e62b85c8", "Emoji do botão (opcional)"),
+            placeholder=TX("ModalBotaoPainel.__init__:dica:79f8db19", "Ex.: 🔥 ou <:nome:123456789>"),
             default=(ex.get("emoji") or "")[:100],
             required=False,
             max_length=100,
         )
         self.estilo = discord.ui.TextInput(
-            label="Cor: vermelho, cinza, azul ou verde",
+            label=TX("ModalBotaoPainel.__init__:campo:16363519", "Cor: vermelho, cinza, azul ou verde"),
             default=ex.get("estilo", "vermelho"),
             required=False,
             max_length=10,
         )
         eh_cargo = acao in ("cargo_dar", "cargo_alternar")
         self.texto = discord.ui.TextInput(
-            label="Mensagem de confirmação (opcional)" if eh_cargo else "Mensagem que a pessoa vai ver",
+            label=TX("ModalBotaoPainel.__init__:campo:eb192ddf", "Mensagem de confirmação (opcional)") if eh_cargo else TX("ModalBotaoPainel.__init__:campo:81d5e650", "Mensagem que a pessoa vai ver"),
             style=discord.TextStyle.paragraph,
             default=(ex.get("texto") or "")[:4000],
             required=not eh_cargo,
@@ -5345,7 +5318,7 @@ class ModalBotaoPainel(discord.ui.Modal):
         self.titulo_msg = None
         if acao == "mensagem_embed":
             self.titulo_msg = discord.ui.TextInput(
-                label="Título da mensagem (opcional)",
+                label=TX("ModalBotaoPainel.__init__:campo:fca90807", "Título da mensagem (opcional)"),
                 default=(ex.get("titulo") or "")[:256],
                 required=False,
                 max_length=256,
@@ -5359,15 +5332,15 @@ class ModalBotaoPainel(discord.ui.Modal):
         emoji = self.emoji.value.strip()
         if not label and not emoji:
             await interaction.response.send_message(
-                "❌ O botão precisa de um nome ou de um emoji.", ephemeral=True
+                TX("ModalBotaoPainel.on_submit:resposta:d63be228", "❌ O botão precisa de um nome ou de um emoji."), ephemeral=True
             )
             return
         if emoji:
             parcial = discord.PartialEmoji.from_str(emoji)
             if not parcial.id and len(emoji) > 8:
                 await interaction.response.send_message(
-                    "❌ Emoji inválido. Use um emoji comum ou um do servidor "
-                    "(ex.: `<:nome:123456789>`).",
+                    TX("ModalBotaoPainel.on_submit:resposta:206d1c3d", ("❌ Emoji inválido. Use um emoji comum ou um do servidor "
+                    "(ex.: `<:nome:123456789>`).")),
                     ephemeral=True,
                 )
                 return
@@ -5393,7 +5366,7 @@ class ModalBotaoPainel(discord.ui.Modal):
         else:
             if len(dados["botoes"]) >= MAX_BOTOES_PAINEL:
                 await interaction.response.send_message(
-                    f"❌ Limite de {MAX_BOTOES_PAINEL} botões por painel.", ephemeral=True
+                    TX("ModalBotaoPainel.on_submit:resposta:7fbeaf76", f"❌ Limite de {MAX_BOTOES_PAINEL} botões por painel."), ephemeral=True
                 )
                 return
             dados["botoes"].append(novo)
@@ -5421,8 +5394,8 @@ class EscolherAcaoView(_ViewDoDono):
         if acao in ("cargo_dar", "cargo_alternar"):
             await interaction.response.edit_message(
                 embed=discord.Embed(
-                    title="Escolha o cargo",
-                    description="Selecione o cargo que o botão vai entregar.",
+                    title=TX("EscolherAcaoView._escolheu:titulo:85ed51b4", "Escolha o cargo"),
+                    description=TX("EscolherAcaoView._escolheu:descricao:fb1c3356", "Selecione o cargo que o botão vai entregar."),
                 ),
                 view=EscolherCargoView(self.ctx, acao, self.existente),
             )
@@ -5449,13 +5422,13 @@ class EscolherCargoView(_ViewDoDono):
         cargo = select.values[0]
         if cargo.is_default() or cargo.managed:
             await interaction.response.send_message(
-                "❌ Esse cargo não pode ser entregue por botão (@everyone ou cargo de bot/integração).",
+                TX("EscolherCargoView.escolher:resposta:7c52871f", "❌ Esse cargo não pode ser entregue por botão (@everyone ou cargo de bot/integração)."),
                 ephemeral=True,
             )
             return
         if cargo.permissions.administrator:
             await interaction.response.send_message(
-                "❌ Por segurança, botões não entregam cargos de administrador.",
+                TX("EscolherCargoView.escolher:resposta:4e7008eb", "❌ Por segurança, botões não entregam cargos de administrador."),
                 ephemeral=True,
             )
             return
@@ -5530,12 +5503,12 @@ class PublicarCanalView(_ViewDoDono):
     async def escolher(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
         canal = interaction.guild.get_channel(select.values[0].id) if interaction.guild else None
         if not isinstance(canal, (discord.TextChannel, discord.abc.Messageable)):
-            await interaction.response.send_message("❌ Canal inválido.", ephemeral=True)
+            await interaction.response.send_message(TX("PublicarCanalView.escolher:resposta:2df4be00", "❌ Canal inválido."), ephemeral=True)
             return
         dados = await carregar_painel(self.ctx.guild_id, self.ctx.slot)
         if not dados["botoes"]:
             await interaction.response.send_message(
-                "❌ Adicione pelo menos um botão antes de publicar.", ephemeral=True
+                TX("PublicarCanalView.escolher:resposta:0adc0ca7", "❌ Adicione pelo menos um botão antes de publicar."), ephemeral=True
             )
             return
         try:
@@ -5545,7 +5518,7 @@ class PublicarCanalView(_ViewDoDono):
             )
         except discord.Forbidden:
             await interaction.response.send_message(
-                "❌ Não tenho permissão para enviar mensagens nesse canal.", ephemeral=True
+                TX("PublicarCanalView.escolher:resposta:043d3fc0", "❌ Não tenho permissão para enviar mensagens nesse canal."), ephemeral=True
             )
             return
         dados["canal_id"] = canal.id
@@ -5572,13 +5545,13 @@ class PainelSetupView(_ViewDoDono):
         dados = await carregar_painel(self.ctx.guild_id, self.ctx.slot)
         if len(dados["botoes"]) >= MAX_BOTOES_PAINEL:
             await interaction.response.send_message(
-                f"❌ Limite de {MAX_BOTOES_PAINEL} botões por painel.", ephemeral=True
+                TX("PainelSetupView.adicionar:resposta:7fbeaf76", f"❌ Limite de {MAX_BOTOES_PAINEL} botões por painel."), ephemeral=True
             )
             return
         await interaction.response.edit_message(
             embed=discord.Embed(
-                title="Novo botão",
-                description="Escolha o que o botão vai fazer quando alguém clicar.",
+                title=TX("PainelSetupView.adicionar:titulo:760508e3", "Novo botão"),
+                description=TX("PainelSetupView.adicionar:descricao:f88b1479", "Escolha o que o botão vai fazer quando alguém clicar."),
             ),
             view=EscolherAcaoView(self.ctx),
         )
@@ -5587,10 +5560,10 @@ class PainelSetupView(_ViewDoDono):
     async def editar_botao(self, interaction: discord.Interaction, button: discord.ui.Button):
         dados = await carregar_painel(self.ctx.guild_id, self.ctx.slot)
         if not dados["botoes"]:
-            await interaction.response.send_message("❌ Ainda não há botões.", ephemeral=True)
+            await interaction.response.send_message(TX("PainelSetupView.editar_botao:resposta:d77e5afb", "❌ Ainda não há botões."), ephemeral=True)
             return
         await interaction.response.edit_message(
-            embed=discord.Embed(title="Editar botão", description="Escolha qual botão editar."),
+            embed=discord.Embed(title=TX("PainelSetupView.editar_botao:titulo:f80b70d2", "Editar botão"), description=TX("PainelSetupView.editar_botao:descricao:f358522c", "Escolha qual botão editar.")),
             view=SelecionarBotaoView(self.ctx, dados, "editar"),
         )
 
@@ -5598,10 +5571,10 @@ class PainelSetupView(_ViewDoDono):
     async def remover(self, interaction: discord.Interaction, button: discord.ui.Button):
         dados = await carregar_painel(self.ctx.guild_id, self.ctx.slot)
         if not dados["botoes"]:
-            await interaction.response.send_message("❌ Ainda não há botões.", ephemeral=True)
+            await interaction.response.send_message(TX("PainelSetupView.remover:resposta:d77e5afb", "❌ Ainda não há botões."), ephemeral=True)
             return
         await interaction.response.edit_message(
-            embed=discord.Embed(title="Remover botão", description="Escolha qual botão remover."),
+            embed=discord.Embed(title=TX("PainelSetupView.remover:titulo:1c9a2625", "Remover botão"), description=TX("PainelSetupView.remover:descricao:53ff28e7", "Escolha qual botão remover.")),
             view=SelecionarBotaoView(self.ctx, dados, "remover"),
         )
 
@@ -5618,8 +5591,8 @@ class PainelSetupView(_ViewDoDono):
     async def publicar(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(
             embed=discord.Embed(
-                title="Publicar painel",
-                description="Escolha o canal onde o painel vai ser enviado.",
+                title=TX("PainelSetupView.publicar:titulo:76d881ff", "Publicar painel"),
+                description=TX("PainelSetupView.publicar:descricao:ec36f5b0", "Escolha o canal onde o painel vai ser enviado."),
             ),
             view=PublicarCanalView(self.ctx),
         )
@@ -5630,7 +5603,7 @@ class PainelSetupView(_ViewDoDono):
         canal = interaction.guild.get_channel(dados.get("canal_id") or 0) if interaction.guild else None
         if not canal or not dados.get("mensagem_id"):
             await interaction.response.send_message(
-                "❌ Este painel ainda não foi publicado. Use **Publicar**.", ephemeral=True
+                TX("PainelSetupView.atualizar:resposta:eadb2ab4", "❌ Este painel ainda não foi publicado. Use **Publicar**."), ephemeral=True
             )
             return
         try:
@@ -5641,13 +5614,13 @@ class PainelSetupView(_ViewDoDono):
             )
         except discord.NotFound:
             await interaction.response.send_message(
-                "❌ A mensagem publicada foi apagada. Use **Publicar** de novo.",
+                TX("PainelSetupView.atualizar:resposta:9c6221f5", "❌ A mensagem publicada foi apagada. Use **Publicar** de novo."),
                 ephemeral=True,
             )
             return
         except discord.Forbidden:
             await interaction.response.send_message(
-                "❌ Não tenho permissão para editar a mensagem.", ephemeral=True
+                TX("PainelSetupView.atualizar:resposta:906bcb82", "❌ Não tenho permissão para editar a mensagem."), ephemeral=True
             )
             return
         await _voltar_painel(interaction, self.ctx, "🔄 Mensagem do canal atualizada.")
@@ -5656,7 +5629,7 @@ class PainelSetupView(_ViewDoDono):
 async def _abrir_setup_painel(interaction: discord.Interaction, slot: int):
     if not interaction.guild:
         await interaction.response.send_message(
-            "❌ Use este comando dentro do servidor.", ephemeral=True
+            TX("_abrir_setup_painel:resposta:55090f38", "❌ Use este comando dentro do servidor."), ephemeral=True
         )
         return
     ctx = _CtxPainel(slot, interaction.guild.id, interaction.user.id)
@@ -5765,12 +5738,12 @@ async def _cantinho_abrir_ticket(interaction: discord.Interaction):
     """Botão "abrir ticket" dos modelos do site."""
     v = discord.ui.View(timeout=600)
     v.add_item(SeletorJogoSelect())
-    await interaction.response.send_message("✿ Escolha o jogo do seu pedido.", view=v, ephemeral=True)
+    await interaction.response.send_message(TX("_cantinho_abrir_ticket:resposta:c56552ec", "✿ Escolha o jogo do seu pedido."), view=v, ephemeral=True)
 
 
 async def _cantinho_abrir_suporte(interaction: discord.Interaction):
     await interaction.response.send_message(
-        "✿ Escolha o motivo e aperte **Enviar**.", view=FormularioSuporteSelectView(), ephemeral=True
+        TX("_cantinho_abrir_suporte:resposta:fa4335d0", "✿ Escolha o motivo e aperte **Enviar**."), view=FormularioSuporteSelectView(), ephemeral=True
     )
 
 
@@ -5791,8 +5764,301 @@ def _padroes_cantinho(guild: discord.Guild) -> dict:
     }
 
 
+# Catálogo dos textos que aparecem no site, em Cantinho > Textos. É gerado: "x" é o texto original.
+TEXTOS_CANTINHO = [
+    {'k': 'checar_permissao_global:resposta:b6088804', 'g': 'Aviso de quem não tem permissão', 'p': 'resposta', 'e': 0, 'x': "'❌ Apenas **Farms** e a **equipe** podem usar `/feedback`.'", 'v': []},
+    {'k': 'checar_permissao_global:resposta:2d81fa18', 'g': 'Aviso de quem não tem permissão', 'p': 'resposta', 'e': 0, 'x': "'❌ Apenas a **dona** e a **equipe** podem usar este comando.'", 'v': []},
+    {'k': 'registrar_abertura_ticket_mensal:resposta:71cd7693', 'g': 'Cliente ganhou o cargo de fidelidade', 'p': 'resposta', 'e': 0, 'x': "f'🍵 Parabéns {{membro}}! Você abriu **{{total_mes}} tickets** em `{{mes}}` e recebeu o cargo **{{nome_do_cargo}}** para descontos nos cupons de fidelidade!'", 'v': ['membro', 'total_mes', 'mes', 'nome_do_cargo']},
+    {'k': 'CargosFarmView._alternar_cargo:resposta:d9ff57a2', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "'❌ Este botão só funciona dentro do servidor.'", 'v': []},
+    {'k': 'CargosFarmView._alternar_cargo:resposta:7a5fbff4', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "f'❌ Cargo de {{nome_modalidade}} não encontrado. Avise a administração!'", 'v': ['nome_modalidade']},
+    {'k': 'CargosFarmView._alternar_cargo:resposta:2f7f1047', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "f'🗑️ Cargo {{cargo}} removido!'", 'v': ['cargo']},
+    {'k': 'CargosFarmView._alternar_cargo:resposta:24bbb0f1', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "f'✅ Cargo {{cargo}} adicionado com sucesso!'", 'v': ['cargo']},
+    {'k': 'CargosFarmView._alternar_cargo:resposta:ddd4c0af', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão para gerenciar esse cargo. Verifique a hierarquia de cargos do bot!'", 'v': []},
+    {'k': 'CargosFarmView.btn_cargo_manual:botao:51cb5d17', 'g': 'Painel dos cargos de farm', 'p': 'botao', 'e': 0, 'x': "'Cargo Manual'", 'v': [], 'alvo': ['CargosFarmView', 'btn_cargo_manual', 'label']},
+    {'k': 'CargosFarmView.btn_cargo_script:botao:e85469e1', 'g': 'Painel dos cargos de farm', 'p': 'botao', 'e': 0, 'x': "'Cargo Script'", 'v': [], 'alvo': ['CargosFarmView', 'btn_cargo_script', 'label']},
+    {'k': 'montar_embeds_regras_servidor:rodape:0ea04fd9', 'g': 'Regras do servidor', 'p': 'rodape', 'e': 2, 'x': "f'{NOME_LOJA} • Regras do Servidor'", 'v': []},
+    {'k': 'montar_embed_galeria_feedback:cor:1', 'g': 'Galeria de feedback', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'FormularioTicketModal.on_submit:resposta:e7652ba0', 'g': 'Abertura do ticket de pedido', 'p': 'resposta', 'e': 0, 'x': "'❌ Este formulário só funciona em um servidor.'", 'v': []},
+    {'k': 'FormularioTicketModal.on_submit:descricao:8530e784', 'g': 'Abertura do ticket de pedido', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('TICKET', 'ATENDIMENTO', f'Olá {{user}}, seja bem-vindo(a) ao seu ticket! Nossa equipe já foi notificada.', [f'Categoria: {{jogo}}\\n{{respostas}}'])", 'v': ['user', 'jogo', 'respostas']},
+    {'k': 'FormularioTicketModal.on_submit:rodape:a23cd3ae', 'g': 'Abertura do ticket de pedido', 'p': 'rodape', 'e': 1, 'x': "'Use os botões abaixo para gerenciar o ticket'", 'v': []},
+    {'k': 'FormularioTicketModal.on_submit:resposta:ac1dbebd', 'g': 'Abertura do ticket de pedido', 'p': 'resposta', 'e': 0, 'x': "f'✅ Ticket criado em {{ticket}}!'", 'v': ['ticket']},
+    {'k': 'SeletorJogoSelect.__init__:placeholder:87eda9ec', 'g': 'Painel de abrir ticket', 'p': 'placeholder', 'e': 0, 'x': "'❜⪩⪨⠀﹒⠀selecione⠀﹒⠀seu⠀﹒⠀jogo﹒⠀✿९'", 'v': []},
+    {'k': 'NovoPedidoView.novo_pedido:botao:b9b7cb36', 'g': 'Pedido finalizado (/feedback)', 'p': 'botao', 'e': 0, 'x': "'⚘१﹒⠀Fazer novo pedido﹑ 𖹭'", 'v': [], 'alvo': ['NovoPedidoView', 'novo_pedido', 'label']},
+    {'k': 'NovoPedidoView.novo_pedido:resposta:29b85ed1', 'g': 'Pedido finalizado (/feedback)', 'p': 'resposta', 'e': 0, 'x': "'✿ Escolha o jogo do seu novo pedido e preencha o formulário. Um ticket novo será aberto pra você.'", 'v': []},
+    {'k': 'ControlesTicketView.assumir_ticket:botao:b9c8e606', 'g': 'Abertura do ticket de pedido', 'p': 'botao', 'e': 0, 'x': "'Assumir ticket'", 'v': [], 'alvo': ['ControlesTicketView', 'assumir_ticket', 'label']},
+    {'k': 'ControlesTicketView.assumir_ticket:resposta:2a05bfb5', 'g': 'Abertura do ticket de pedido', 'p': 'resposta', 'e': 0, 'x': "f'📌 {{user}} assumiu este ticket!'", 'v': ['user']},
+    {'k': 'ViewBotaoLogin.abrir_formulario:botao:c0504346', 'g': '/login', 'p': 'botao', 'e': 0, 'x': "'⚘१﹒⠀Clique aqui﹑ 𖹭'", 'v': [], 'alvo': ['ViewBotaoLogin', 'abrir_formulario', 'label']},
+    {'k': 'CopiarCodigoPixView.__init__:botao:132ac07d', 'g': 'Cobrança Pix', 'p': 'botao', 'e': 0, 'x': "'१⠀﹒⠀copiar codigo⠀﹒⠀⨳ᰍ'", 'v': []},
+    {'k': 'CopiarCodigoPixView.copiar_codigo_callback:resposta:1d18118e', 'g': 'Cobrança Pix', 'p': 'resposta', 'e': 0, 'x': "'Não encontrei o código Pix para esta cobrança.'", 'v': []},
+    {'k': 'montar_embed_mp:descricao:0adf1cfe', 'g': 'Cobrança Pix', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('PAGAMENTO', 'CONFIRMADO', 'O pagamento via Mercado Pago foi confirmado! Seu pedido já pode seguir para atendimento.', ['{servico_valor}', f'ID Mercado Pago: {{pagamento}}', f'Obrigado por fazer parte da {NOME_LOJA}'])", 'v': ['servico_valor', 'pagamento']},
+    {'k': 'montar_embed_mp:descricao:c784ce98', 'g': 'Cobrança Pix', 'p': 'descricao', 'e': 2, 'x': "modelo_texto_2('PIX', 'EXPIRADO', 'Esta cobrança Pix no Mercado Pago não foi concluída dentro do prazo. Gere uma nova com /pix.', ['{servico_valor}'])", 'v': ['servico_valor']},
+    {'k': 'montar_embed_mp:descricao:e76cdfbf', 'g': 'Cobrança Pix', 'p': 'descricao', 'e': 3, 'x': "modelo_texto_2('PIX', 'MERCADO PAGO', 'Escaneie o QR Code ou aperte o botão abaixo para pegar o Pix Copia e Cola.', ['{servico_valor}', f'Expira {{expira}} | ID: {{pagamento}}'])", 'v': ['servico_valor', 'expira', 'pagamento']},
+    {'k': '_aplicar_mudanca_status_mp:resposta:98a8b3ae', 'g': 'Pagamento Pix confirmado', 'p': 'resposta', 'e': 0, 'x': "f'✅ <@{{cliente_id}}> Pagamento confirmado! Valor: **{{pagamento}}**.'", 'v': ['cliente_id', 'pagamento']},
+    {'k': '_processar_parceria_on_message:resposta:85d550bb', 'g': 'Parcerias', 'p': 'resposta', 'e': 0, 'x': "f'❌ {{autor}}, apenas membros com o cargo <@&{ID_CARGO_PROMOTOR}> podem postar parcerias aqui!'", 'v': ['autor']},
+    {'k': '_processar_parceria_on_message:descricao:14268f2a', 'g': 'Parcerias', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_1('PARCERIA', 'OBRIGADA', f'Muito obrigada pela parceria{{valor}}!', 'Renove daqui 2 dias.')", 'v': ['valor']},
+    {'k': '_processar_parceria_on_message:botao:d7cb6bb6', 'g': 'Parcerias', 'p': 'botao', 'e': 0, 'x': "'Ver esta mensagem'", 'v': []},
+    {'k': '_processar_parceria_on_message:botao:1cb8101b', 'g': 'Parcerias', 'p': 'botao', 'e': 0, 'x': "'Entrar no servidor'", 'v': []},
+    {'k': '_processar_parceria_on_message:resposta:5f27cc01', 'g': 'Parcerias', 'p': 'resposta', 'e': 0, 'x': "f'<@&{ID_CARGO_PING_PARCERIA}>'", 'v': []},
+    {'k': 'cmd_afk:resposta:ba7667a8', 'g': '/afk', 'p': 'resposta', 'e': 0, 'x': "f'💤 {{user}} agora está **AFK**: {{texto}}\\n-# Quando você mandar uma mensagem, eu tiro seu AFK automaticamente.'", 'v': ['user', 'texto']},
+    {'k': '_processar_afk_on_message:resposta:392ccca8', 'g': 'AFK', 'p': 'resposta', 'e': 0, 'x': "f'👋 Bem-vindo(a) de volta, {{autor}}! Você ficou AFK por **{{desde}}**.'", 'v': ['autor', 'desde']},
+    {'k': '_processar_afk_on_message:resposta:06f4994d', 'g': 'AFK', 'p': 'resposta', 'e': 0, 'x': "f'💤 **{{texto}}** está AFK: {{texto2}} (desde {{tempo}})'", 'v': ['texto', 'texto2', 'tempo']},
+    {'k': 'cmd_pix:resposta:c8f31118', 'g': '/pix', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro de um canal de ticket.'", 'v': []},
+    {'k': 'cmd_pix:resposta:5ef03875', 'g': '/pix', 'p': 'resposta', 'e': 0, 'x': "'❌ Valor inválido. Exemplo: `25,00` ou `15.50`.'", 'v': []},
+    {'k': 'cmd_pix:resposta:ec96de5a', 'g': '/pix', 'p': 'resposta', 'e': 0, 'x': "f'❌ Erro ao gerar Pix: `{{erro}}`'", 'v': ['erro']},
+    {'k': 'cmd_aprovar_farm:resposta:aad73540', 'g': '/aprovarfarm', 'p': 'resposta', 'e': 0, 'x': "'❌ Você não pode enviar isso para um bot.'", 'v': []},
+    {'k': 'cmd_aprovar_farm:resposta:55090f38', 'g': '/aprovarfarm', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro do servidor.'", 'v': []},
+    {'k': 'cmd_aprovar_farm:resposta:8a57b454', 'g': '/aprovarfarm', 'p': 'resposta', 'e': 0, 'x': "'❌ Cargo de farm não encontrado no servidor. Verifique se o cargo existe e se o bot está no servidor.'", 'v': []},
+    {'k': 'cmd_aprovar_farm:titulo:b4b77b5f', 'g': '/aprovarfarm', 'p': 'titulo', 'e': 1, 'x': "'🍒 Formulário de Farm — Aprovado!'", 'v': []},
+    {'k': 'cmd_aprovar_farm:descricao:213b3e0c', 'g': '/aprovarfarm', 'p': 'descricao', 'e': 1, 'x': "f'Olá, {{membro}}! Você **passou no formulário** da **Boo Tao Services** no servidor **{{servidor}}**.\\n\\nPara confirmar e receber o cargo **{{nome_do_cargo}}**, basta responder **`sim`** aqui neste PV!'", 'v': ['membro', 'servidor', 'nome_do_cargo']},
+    {'k': 'cmd_aprovar_farm:cor:1', 'g': '/aprovarfarm', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'cmd_aprovar_farm:rodape:0c1bbafd', 'g': '/aprovarfarm', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services • Confirmação de Farm'", 'v': []},
+    {'k': 'cmd_aprovar_farm:resposta:5d6d9581', 'g': '/aprovarfarm', 'p': 'resposta', 'e': 0, 'x': "f'❌ Não consegui enviar mensagem no PV de {{membro}} (DM bloqueada).'", 'v': ['membro']},
+    {'k': 'cmd_aprovar_farm:resposta:c5f25f5b', 'g': '/aprovarfarm', 'p': 'resposta', 'e': 0, 'x': "f'✅ Mensagem de aprovação enviada no PV de {{membro}} (cargo previsto: {{cargo_alvo}}). Aguardando responder **`sim`**.'", 'v': ['membro', 'cargo_alvo']},
+    {'k': 'cmd_painel_cargos_farm:resposta:628e8fe0', 'g': '/painelcargosfarm', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido para enviar o painel.'", 'v': []},
+    {'k': 'cmd_painel_cargos_farm:descricao:9bddb37f', 'g': '/painelcargosfarm', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_1('CARGOS', 'FARM', 'Clique nos botões abaixo para pegar ou remover seus cargos de atendimento.', 'Você pode ativar Manual, Script ou ambos.')", 'v': []},
+    {'k': 'cmd_painel_cargos_farm:resposta:d6209371', 'g': '/painelcargosfarm', 'p': 'resposta', 'e': 0, 'x': "f'✅ Painel de cargos de farm enviado em {{mencao}}!'", 'v': ['mencao']},
+    {'k': 'cmd_entrega:resposta:55090f38', 'g': '/entrega', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro do servidor.'", 'v': []},
+    {'k': 'cmd_entrega:resposta:360f14ad', 'g': '/entrega', 'p': 'resposta', 'e': 0, 'x': "'❌ Anexe uma imagem (PNG, JPG, WEBP ou GIF).'", 'v': []},
+    {'k': 'cmd_entrega:resposta:a1e11a98', 'g': '/entrega', 'p': 'resposta', 'e': 0, 'x': "f'❌ Não tenho permissão para postar em {{destino}}.'", 'v': ['destino']},
+    {'k': 'cmd_entrega:resposta:6e52b27c', 'g': '/entrega', 'p': 'resposta', 'e': 0, 'x': "f'❌ Não consegui postar a entrega: {{erro}}'", 'v': ['erro']},
+    {'k': 'cmd_entrega:resposta:c2208194', 'g': '/entrega', 'p': 'resposta', 'e': 0, 'x': "f'✅ Entrega postada: {{link}}'", 'v': ['link']},
+    {'k': 'enviar_painel:resposta:da4b354c', 'g': '/painel', 'p': 'resposta', 'e': 0, 'x': "'✅ Enviando o painel...'", 'v': []},
+    {'k': 'enviar_painel:descricao:eb1f7d62', 'g': '/painel', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('TICKET', 'SERVIÇOS', 'Abra seu ticket e veja seu orçamento. Antes, confira os canais abaixo.', [f'{{id_canal_servicos}} ﹒ Veja nossos preços.', 'Evite muitas menções no ticket, o bot já marca por você.'])", 'v': ['id_canal_servicos']},
+    {'k': 'montar_embed_pedido:descricao:06713f2e', 'g': 'Pedido para os farms', 'p': 'descricao', 'e': 1, 'x': "f'** *❜❜*⠀﹒⠀<:hutao:1467229432615010316>꣑⠀﹒⠀`P` `E` `D` `I` `D` `O`⠀﹒⠀⏒⏒\\n＞＜⠀﹒⠀꒱꒱⠀﹒⠀SOLI__CITADO__⠀﹒⠀<a:v_bow:1580280726841204846> ᰍ\\n<:hutao1:1461473699529097268> १⠀﹒⠀⪩⠀﹒⠀Um novo pedido acaba de chegar! Reaja com {EMOJI_REACAO_PEDIDO}  para assumir o atendimento.\\n{SEP_TEXTO}\\n`01`ᰍ⠀﹒⠀❜`🍒`⠀﹒⠀`Serviço`:\\n⪩⠀﹒⠀{{servico}} ﹒ {{jogo}}\\n`02`ᰍ⠀﹒⠀❜`🍒`⠀﹒`Valor`:\\n⪩⠀﹒⠀{{valor}}\\n`03`ᰍ⠀﹒⠀❜`🍒`⠀﹒`Prazo`:\\n⪩⠀﹒⠀{{prazo}}\\n`04`ᰍ⠀﹒⠀❜`🍒`⠀﹒`Exploração`:\\n⪩⠀﹒⠀{{exploracao}}\\n`05`ᰍ⠀﹒⠀❜`🍒`⠀﹒`Restrições`:\\n⪩⠀﹒⠀{{restricoes}}\\n{SEP_TEXTO}\\n{MARCA_RODAPE_PEDIDO}⠀﹒⠀nf2u﹒ deco: damselette.y\\n{DECOR_FECHO_A}'", 'v': ['servico', 'jogo', 'valor', 'prazo', 'exploracao', 'restricoes']},
+    {'k': 'montar_embed_pedido:rodape:ef6b7d02', 'g': 'Pedido para os farms', 'p': 'rodape', 'e': 1, 'x': "f'{NOME_LOJA} • Reaja para assumir'", 'v': []},
+    {'k': 'criar_pedido_script:resposta:dfbfea78', 'g': '/pedidoscript', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido para postar o pedido.'", 'v': []},
+    {'k': 'criar_pedido_script:resposta:f568faa6', 'g': '/pedidoscript', 'p': 'resposta', 'e': 0, 'x': "'❌ O cargo **Script** ainda não foi definido. Escolha no site, no Cantinho Boo.'", 'v': []},
+    {'k': 'criar_pedido_script:resposta:0b3f8546', 'g': '/pedidoscript', 'p': 'resposta', 'e': 0, 'x': "f'❛❜⠀﹒⠀<:v_lacinho:1580280717093503148> ﹕<@&{ID_CARGO_EQUIPE_SCRIPT}>'", 'v': []},
+    {'k': 'criar_pedido_script:resposta:086dec16', 'g': '/pedidoscript', 'p': 'resposta', 'e': 0, 'x': "f'✅ Pedido (**{{jogo}}** • **{{metodo}}**) postado em {{destino}} vinculado ao ticket {{ticket}}!'", 'v': ['jogo', 'metodo', 'destino', 'ticket']},
+    {'k': 'criar_pedido_manual:resposta:dfbfea78', 'g': '/pedidomanual', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido para postar o pedido.'", 'v': []},
+    {'k': 'criar_pedido_manual:resposta:a0c501ab', 'g': '/pedidomanual', 'p': 'resposta', 'e': 0, 'x': "'❌ O cargo **Manual** ainda não foi definido. Escolha no site, no Cantinho Boo.'", 'v': []},
+    {'k': 'criar_pedido_manual:resposta:7d2ff624', 'g': '/pedidomanual', 'p': 'resposta', 'e': 0, 'x': "f'❛❜⠀﹒⠀<:v_lacinho:1580280717093503148> ﹕<@&{ID_CARGO_EQUIPE_MANUAL}>'", 'v': []},
+    {'k': 'criar_pedido_manual:resposta:086dec16', 'g': '/pedidomanual', 'p': 'resposta', 'e': 0, 'x': "f'✅ Pedido (**{{jogo}}** • **{{metodo}}**) postado em {{destino}} vinculado ao ticket {{ticket}}!'", 'v': ['jogo', 'metodo', 'destino', 'ticket']},
+    {'k': 'add_membro:resposta:781604ff', 'g': '/add_membro', 'p': 'resposta', 'e': 0, 'x': "f'✅ {{membro}} foi adicionado(a) ao ticket por {{user}}!'", 'v': ['membro', 'user']},
+    {'k': 'remove_membro:resposta:4bd4560d', 'g': '/remove_membro', 'p': 'resposta', 'e': 0, 'x': "f'🚫 {{membro}} foi removido(a) do ticket por {{user}}!'", 'v': ['membro', 'user']},
+    {'k': 'fechar_ticket:resposta:66f004f9', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'❌ Este comando só pode ser usado dentro de um canal de ticket!'", 'v': []},
+    {'k': 'fechar_ticket:resposta:7b3ca906', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'🔒 Gerando transcript e fechando o ticket em 3 segundos...'", 'v': []},
+    {'k': 'fechar_ticket._botao_transcript_site:botao:64f579dc', 'g': '/fechar', 'p': 'botao', 'e': 0, 'x': "'Ver transcript no site'", 'v': []},
+    {'k': 'fechar_ticket:resposta:931165d1', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "f'📄 Transcript de **#{{nome_do_canal}}** (fechado por {{user}})'", 'v': ['nome_do_canal', 'user']},
+    {'k': 'fechar_ticket:descricao:bad4b36d', 'g': '/fechar', 'p': 'descricao', 'e': 1, 'x': 'DESCRICAO_TRANSCRIPT_PV', 'v': []},
+    {'k': 'fechar_ticket:cor:1', 'g': '/fechar', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'concluido:resposta:6e8e23b9', 'g': '/feedback', 'p': 'resposta', 'e': 0, 'x': "'❌ Não achei quem abriu este ticket. Use o comando dentro do canal do ticket.'", 'v': []},
+    {'k': 'concluido:descricao:ba185a78', 'g': '/feedback', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('PEDIDO', 'FINALIZADO', 'Sua opinião faz a diferença! Deixe uma avaliação no ' + '{guild_id}' + '.', ['Além de nos ajudar a melhorar, sua avaliação transmite confiança para novos clientes.', f'Obrigado por fazer parte da {NOME_LOJA}', f'Na sua avaliação, marque quem te atendeu: {{atendente}}', 'Quer fazer outro pedido? Aperte Fazer novo pedido aqui embaixo.'])", 'v': ['guild_id', 'atendente']},
+    {'k': 'concluido:rodape:5222707a', 'g': '/feedback', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services'", 'v': []},
+    {'k': 'concluido:botao:b0cb8265', 'g': '/feedback', 'p': 'botao', 'e': 0, 'x': "'⚘१﹒⠀Avaliar atendimento﹑ 𖹭'", 'v': []},
+    {'k': 'concluido:resposta:54ea7fac', 'g': '/feedback', 'p': 'resposta', 'e': 0, 'x': "'✅ Pedido marcado como concluído!'", 'v': []},
+    {'k': 'cmd_login:descricao:19d57d46', 'g': '/login', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_1('FICHA', 'LOGIN', 'Preencha com suas informações para facilitar na hora de entrar na conta.', 'Se sua conta usa login Google, Twitter ou Facebook, crie um usuário no site oficial: [account.hoyoverse](https://account.hoyoverse.com/#/login?cb_route=account-overview)')", 'v': []},
+    {'k': 'cmd_exploracao:descricao:eac58e30', 'g': '/exploracao', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_1('EXPLORAÇÃO', 'CAPTURAS', 'Envie capturas de tela da sua exploração, missões, end game e eventos.', 'Capturas falsas resultam em banimento imediato.')", 'v': []},
+    {'k': 'cmd_farm:descricao:28c8ffa5', 'g': '/farm', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('FARM', 'REGRAS', 'Encaminhamos o seu pedido para o andamento do farm.', ['Sem conversas no privado', 'Sem pressão, respeite os prazos', 'Proibido qualquer desrespeito com o funcionário'])", 'v': []},
+    {'k': 'cmd_diferenca:descricao:ffd4d1bd', 'g': '/diferenca', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('MÉTODOS', 'MANUAL VS SCRIPT', 'Entenda a diferença entre os dois métodos.', ['Manual: execução humana e cuidadosa na conta, com prazo maior conforme a demanda.', 'Script: execução automatizada, mais rápida, sujeita às condições do serviço.'])", 'v': []},
+    {'k': 'cmd_renomear:resposta:66f004f9', 'g': '/renomear', 'p': 'resposta', 'e': 0, 'x': "'❌ Este comando só pode ser usado dentro de um canal de ticket!'", 'v': []},
+    {'k': 'cmd_renomear:resposta:071de3da', 'g': '/renomear', 'p': 'resposta', 'e': 0, 'x': "'❌ Informe um nome válido para o canal.'", 'v': []},
+    {'k': 'cmd_renomear:resposta:7a17e9b6', 'g': '/renomear', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão de **Gerenciar Canais** para renomear ou mover este ticket.'", 'v': []},
+    {'k': 'cmd_renomear:resposta:eff0c9d4', 'g': '/renomear', 'p': 'resposta', 'e': 0, 'x': "f'❌ Não foi possível atualizar o canal agora: `{{erro}}`'", 'v': ['erro']},
+    {'k': 'cmd_renomear:resposta:908aa285', 'g': '/renomear', 'p': 'resposta', 'e': 0, 'x': "f'✅ Ticket renomeado para **`#{{nome_final}}`**{{extra}} por {{user}}!'", 'v': ['nome_final', 'extra', 'user']},
+    {'k': 'cmd_giros:resposta:0db0bc8d', 'g': '/giros', 'p': 'resposta', 'e': 0, 'x': "'❌ A quantidade de giros precisa ser maior que zero.'", 'v': []},
+    {'k': 'cmd_giros:resposta:e38766cb', 'g': '/giros', 'p': 'resposta', 'e': 0, 'x': "'❌ O desconto deve ficar entre 0% e 99%.'", 'v': []},
+    {'k': 'cmd_giros:descricao:a8c90c19', 'g': '/giros', 'p': 'descricao', 'e': 1, 'x': "f'**꣑𓍢⠀﹒⠀<:2_midias:1577712864720855121> ⠀﹒⠀CALCU__LADORA __⠀﹒⠀❜`𖹭`\\n⸺⠀﹒⠀`⪩⪨`⠀﹒⠀{{titulo_modo}}⠀﹒⠀<:Lunnotar:1571007172035346533> \\n﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\\n爱⠀﹒⠀<:__:1574458354225516666> ⠀﹒⠀`G` `I` `R` `O` `S`⠀﹒⠀＞\\n❜❜⠀﹒⠀<:__:1529714692522639440> ⠀﹒⠀⪩⠀﹒⠀ {{exploracao}} \\n<:BinaHeadpiece:1574885006260838520>  ⠀﹒⠀`↷`⠀﹒⠀{{nivel}}\\n﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\\n⪩⠀﹒⠀<:Primogem:1576781841392861246> ⠀﹕{{giros}}: {{total}}{{linha_desconto}}\\n﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒﹒\\n*`01`꣑⠀﹒⠀⏒⏒⠀﹒⠀valor para o farm: {{farm_normal}} .*\\n*`02`꣑⠀﹒⠀⏒⏒⠀﹒⠀valor para o farm se tiver desconto: {{farm_com_desconto}} .*\\nㅤ*𖹭ㅤㅤ︶͏⏝︶͏⏝︶͏⏝︶⏝︶ ⠀  𖹭*\\n                      ⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**'", 'v': ['titulo_modo', 'exploracao', 'nivel', 'giros', 'total', 'linha_desconto', 'farm_normal', 'farm_com_desconto']},
+    {'k': 'cmd_giros:cor:1', 'g': '/giros', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'cmd_postar_regras:resposta:787c6355', 'g': '/postarregras', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal de regras não encontrado.'", 'v': []},
+    {'k': 'cmd_postar_regras:resposta:c8cd3934', 'g': '/postarregras', 'p': 'resposta', 'e': 0, 'x': "f'✅ Regras do servidor enviadas em {{destino}}!'", 'v': ['destino']},
+    {'k': 'cmd_mensagem:resposta:623440fd', 'g': '/mensagem', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido para enviar mensagem.'", 'v': []},
+    {'k': 'cmd_mensagem:resposta:aa7cedc3', 'g': '/mensagem', 'p': 'resposta', 'e': 0, 'x': "'❌ ID de figurinha inválido. Use apenas números (ex: `1234567890123456789`).'", 'v': []},
+    {'k': 'cmd_mensagem:resposta:77cf691a', 'g': '/mensagem', 'p': 'resposta', 'e': 0, 'x': "'❌ Não encontrei essa figurinha (sticker) para o bot enviar.'", 'v': []},
+    {'k': 'cmd_mensagem:resposta:6d56cbd5', 'g': '/mensagem', 'p': 'resposta', 'e': 0, 'x': "'❌ Informe um **texto/emoji**, um **ID de figurinha** ou um **arquivo**.'", 'v': []},
+    {'k': 'cmd_mensagem:resposta:7884edb1', 'g': '/mensagem', 'p': 'resposta', 'e': 0, 'x': "f'✅ Enviado em {{destino}}!'", 'v': ['destino']},
+    {'k': 'cmd_imagem_feedback:resposta:8db9d360', 'g': '/imagemfeedback', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal de feedback não encontrado.'", 'v': []},
+    {'k': 'cmd_imagem_feedback:resposta:8ff74fd5', 'g': '/imagemfeedback', 'p': 'resposta', 'e': 0, 'x': "f'✅ Imagem de feedback enviada/atualizada em {{destino}}!'", 'v': ['destino']},
+    {'k': 'montar_embed_painel_suporte:descricao:09eb76ef', 'g': 'Painel de suporte', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('SUPORTE', 'ATENDIMENTO', 'Precisa de ajuda? Abra um atendimento abaixo.', ['Resgatar Recompensas ﹒ prêmios de boost ou eventos.', 'Parcerias ﹒ propostas de aliança e divulgação entre servidores.', 'Denúncias ﹒ quebra de regras ou comportamento inadequado.', 'Sugestões & Suporte Geral ﹒ dúvidas, ideias ou problemas.', 'Não abra tickets sem motivo; atendimentos ociosos podem ser fechados.'])", 'v': []},
+    {'k': '_criar_canal_ticket_suporte:resposta:e7652ba0', 'g': 'Abertura do ticket de suporte', 'p': 'resposta', 'e': 0, 'x': "'❌ Este formulário só funciona em um servidor.'", 'v': []},
+    {'k': '_criar_canal_ticket_suporte:descricao:dc1fffa9', 'g': 'Abertura do ticket de suporte', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('SUPORTE', 'ATENDIMENTO', f'Olá {{user}}, seja bem-vindo(a) ao seu atendimento! Nossa equipe já foi notificada.', [f'Motivo da abertura: {{motivo}}'])", 'v': ['user', 'motivo']},
+    {'k': '_criar_canal_ticket_suporte:rodape:f12f694b', 'g': 'Abertura do ticket de suporte', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services • Suporte'", 'v': []},
+    {'k': '_criar_canal_ticket_suporte:resposta:ba0910c0', 'g': 'Abertura do ticket de suporte', 'p': 'resposta', 'e': 0, 'x': "f'✅ Ticket de suporte criado em {{ticket}}!'", 'v': ['ticket']},
+    {'k': 'SelectMotivoSuporte.__init__:placeholder:2da51eec', 'g': 'Painel de suporte', 'p': 'placeholder', 'e': 0, 'x': "'» . ’▯ . Motivo da abertura *'", 'v': []},
+    {'k': 'SelectMotivoSuporte.callback:resposta:165e481a', 'g': 'Painel de suporte', 'p': 'resposta', 'e': 0, 'x': "f'✨ Motivo selecionado: **{{motivo}}**. Agora clique em **Enviar** abaixo!'", 'v': ['motivo']},
+    {'k': 'BotaoEnviarSuporte.__init__:botao:bd2918eb', 'g': 'Painel de suporte', 'p': 'botao', 'e': 0, 'x': "'Enviar'", 'v': []},
+    {'k': 'BotaoEnviarSuporte.callback:resposta:423d1074', 'g': 'Painel de suporte', 'p': 'resposta', 'e': 0, 'x': "'❌ Selecione uma opção no menu acima antes de clicar em **Enviar**!'", 'v': []},
+    {'k': 'PainelSuporteView.btn_abrir_suporte:botao:c7c12caf', 'g': 'Painel de suporte', 'p': 'botao', 'e': 0, 'x': "'१⠀﹒⠀Abrir Ticket⠀﹒⠀⨳ᰍ'", 'v': [], 'alvo': ['PainelSuporteView', 'btn_abrir_suporte', 'label']},
+    {'k': 'PainelSuporteView.btn_abrir_suporte:descricao:4479c5c5', 'g': 'Painel de suporte', 'p': 'descricao', 'e': 1, 'x': "'**» . ’▯ . Motivo da abertura `*`\\n\\n🔘 **Suporte geral**\\n-# Opções não citadas abaixo\\n\\n🔘 **Denúncias**\\n-# venha com provas.\\n\\n🔘 **Parcerias**\\n-# Veja os requisitos.\\n\\n🔘 **intermediário/mid**\\n-# não negociei sozinho.\\n\\n🔘 **Recompensas**\\n-# Resgatar Sorteio e eventos.**'", 'v': []},
+    {'k': 'PainelSuporteView.btn_abrir_suporte:cor:1', 'g': 'Painel de suporte', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'cmd_suporte:resposta:6fb6b9a8', 'g': '/suporte', 'p': 'resposta', 'e': 0, 'x': "'❌ Apenas a **dona** e a **equipe** podem enviar o painel de `/suporte`.'", 'v': []},
+    {'k': 'cmd_suporte:resposta:628e8fe0', 'g': '/suporte', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido para enviar o painel.'", 'v': []},
+    {'k': 'cmd_suporte:resposta:df2b2564', 'g': '/suporte', 'p': 'resposta', 'e': 0, 'x': "f'✅ Painel de suporte enviado em {{mencao}}!'", 'v': ['mencao']},
+    {'k': 'cmd_calculadora:resposta:899fdc46', 'g': '/calculadora', 'p': 'resposta', 'e': 0, 'x': "'❌ Informe o `valor` (ou use o campo `expressao`).'", 'v': []},
+    {'k': 'cmd_calculadora:resposta:cdf98632', 'g': '/calculadora', 'p': 'resposta', 'e': 0, 'x': "'❌ Não dá pra dividir por zero.'", 'v': []},
+    {'k': 'cmd_calculadora:resposta:6c4c07a7', 'g': '/calculadora', 'p': 'resposta', 'e': 0, 'x': "'❌ Não entendi algum número ou a conta. Exemplos: `10000`, `1.500,50`, `32,5`, `2k`.'", 'v': []},
+    {'k': 'cmd_calculadora:descricao:393aec67', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "'**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀CAL__CULA__DORA⠀﹒<:__:1529714692522639440>'", 'v': []},
+    {'k': 'cmd_calculadora:descricao:4ea47dc7', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "'`01`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Resultado:'", 'v': []},
+    {'k': 'cmd_calculadora:descricao:3e209fc6', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "f'-# ꣑९⠀﹒⠀↷⠀﹒⠀`{{atual}}`'", 'v': ['atual']},
+    {'k': 'cmd_calculadora:descricao:a2903585', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "'`02`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Equivale a:'", 'v': []},
+    {'k': 'cmd_calculadora:descricao:eaedbc46', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "f'-# ꣑९⠀﹒⠀↷⠀﹒⠀`{{equivale}}%` do valor'", 'v': ['equivale']},
+    {'k': 'cmd_calculadora:descricao:86323218', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "'`03`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Restante (valor − resultado):'", 'v': []},
+    {'k': 'cmd_calculadora:descricao:1d31372e', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "f'-# ꣑९⠀﹒⠀↷⠀﹒⠀`{{restante}}`'", 'v': ['restante']},
+    {'k': 'cmd_calculadora:descricao:70dd66df', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "'︶͏⏝︶͏⏝︶͏⏝︶⏝︶'", 'v': []},
+    {'k': 'cmd_calculadora:descricao:71d8f5d9', 'g': '/calculadora', 'p': 'descricao', 'e': 1, 'x': "'   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**'", 'v': []},
+    {'k': 'cmd_calculadora:cor:1', 'g': '/calculadora', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'cmd_calculadora:rodape:5eedf285', 'g': '/calculadora', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services • Calculadora'", 'v': []},
+    {'k': '_embed_log_convite:descricao:6d384b2e', 'g': 'Log de convites', 'p': 'descricao', 'e': 1, 'x': "f'**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀{{titulo}}⠀﹒<:__:1529714692522639440>'", 'v': ['titulo']},
+    {'k': '_embed_log_convite:descricao:5e18d010', 'g': 'Log de convites', 'p': 'descricao', 'e': 1, 'x': "f'`0{{numero}}`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀{{rotulo}}:'", 'v': ['numero', 'rotulo']},
+    {'k': '_embed_log_convite:descricao:bdf13ec8', 'g': 'Log de convites', 'p': 'descricao', 'e': 1, 'x': "f'-# ꣑९⠀﹒⠀↷⠀﹒⠀{{valor}}'", 'v': ['valor']},
+    {'k': '_embed_log_convite:descricao:70dd66df', 'g': 'Log de convites', 'p': 'descricao', 'e': 1, 'x': "'︶͏⏝︶͏⏝︶͏⏝︶⏝︶'", 'v': []},
+    {'k': '_embed_log_convite:descricao:71d8f5d9', 'g': 'Log de convites', 'p': 'descricao', 'e': 1, 'x': "'   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**'", 'v': []},
+    {'k': '_embed_log_convite:cor:1', 'g': 'Log de convites', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': '_embed_log_convite:rodape:2f543520', 'g': 'Log de convites', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services • Convites'", 'v': []},
+    {'k': '_log_convite_membro:descricao:283a91f7', 'g': 'Log de convites', 'p': 'descricao', 'e': 1, 'x': "f'**✿ᰍ⠀﹒⠀<a:emoji_175:1571478800011894855> १⠀﹒⠀LOG DE CONVITE⠀﹒<:__:1529714692522639440>\\n`01`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Membro:\\n-# ꣑९⠀﹒⠀↷⠀﹒⠀{{membro}} (`{{member_id}}`)\\n`02`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Convidado por:\\n-# ꣑९⠀﹒⠀↷⠀﹒⠀{{convidado_por}}\\n`03`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Convite:\\n-# ꣑९⠀﹒⠀↷⠀﹒⠀{{convite}}\\n`04`⠀﹒⠀<:__:1574458354225516666>⠀﹒⠀Conta criada:\\n-# ꣑९⠀﹒⠀↷⠀﹒⠀{{tempo}}\\n︶͏⏝︶͏⏝︶͏⏝︶⏝︶\\n   ⠀⑅⠀⠀⠀ ⑅⠀⠀⠀⑅⠀⠀ ⠀⑅⠀⠀**'", 'v': ['membro', 'member_id', 'convidado_por', 'convite', 'tempo']},
+    {'k': '_log_convite_membro:cor:1', 'g': 'Log de convites', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': '_log_convite_membro:rodape:45680aa5', 'g': 'Log de convites', 'p': 'rodape', 'e': 1, 'x': "f'Boo Tao Services • Membros: {{membros}}'", 'v': ['membros']},
+    {'k': '_json_enviar:resposta:38f0bcfa', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "f'❌ JSON inválido: {{erro}} (linha {{linha}}, coluna {{coluna}}).'", 'v': ['erro', 'linha', 'coluna']},
+    {'k': '_json_enviar:resposta:5396c97c', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "f'❌ Não consegui montar a mensagem: {{erro}}'", 'v': ['erro']},
+    {'k': '_json_enviar:resposta:75ad3ed6', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "'❌ O JSON não tem `content` nem `embeds` para enviar.'", 'v': []},
+    {'k': '_json_enviar:resposta:148d1161', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão para enviar nesse canal.'", 'v': []},
+    {'k': '_json_enviar:resposta:c08a23f0', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "f'❌ O Discord recusou a mensagem: {{trecho}}'", 'v': ['trecho']},
+    {'k': '_json_enviar:resposta:419cb604', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "f'✅ Mensagem enviada em {{mencao}}!'", 'v': ['mencao']},
+    {'k': '_json_enviar:resposta:656bb953', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "f'⚠️ {{aviso}}'", 'v': ['aviso']},
+    {'k': 'JsonEmbedModal.__init__:janela:fdb98142', 'g': '/json', 'p': 'janela', 'e': 0, 'x': "'Criar mensagem via JSON'", 'v': []},
+    {'k': 'JsonEmbedModal.__init__:campo:0ba0a599', 'g': '/json', 'p': 'campo', 'e': 0, 'x': "'JSON (embeds / components)'", 'v': []},
+    {'k': 'JsonEmbedModal.__init__:dica:aef12b20', 'g': '/json', 'p': 'dica', 'e': 0, 'x': '\'{"embeds":[{"description":"oi","color":14173432}]}\'', 'v': []},
+    {'k': 'cmd_json:resposta:2df4be00', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido.'", 'v': []},
+    {'k': 'cmd_json:resposta:5fd1e988', 'g': '/json', 'p': 'resposta', 'e': 0, 'x': "'❌ Arquivo grande demais (máx. 300 KB).'", 'v': []},
+    {'k': 'cmd_limpar_cores:resposta:7f912d9e', 'g': '/limpar_cores', 'p': 'resposta', 'e': 0, 'x': "f'🧹 {{removidas}} cor(es) com cargo apagado removida(s).\\n'", 'v': ['removidas']},
+    {'k': 'cmd_limpar_cores:resposta:ddb32d36', 'g': '/limpar_cores', 'p': 'resposta', 'e': 0, 'x': "f'✅ {{feitos}} painel(is) atualizado(s).'", 'v': ['feitos']},
+    {'k': 'cmd_limpar_cores:resposta:afd4a8e9', 'g': '/limpar_cores', 'p': 'resposta', 'e': 0, 'x': "f'\\n⚠️ {{falhas}} painel(is) não consegui atualizar.'", 'v': ['falhas']},
+    {'k': 'cmd_limpar_cores:resposta:26053c82', 'g': '/limpar_cores', 'p': 'resposta', 'e': 0, 'x': "f'\\n📊 Cores no menu: {{cargos_cores}}/{MAX_CORES}'", 'v': ['cargos_cores']},
+    {'k': 'CoresSelect.__init__:opcao:1cc9be92', 'g': 'Menu de cores', 'p': 'opcao', 'e': 0, 'x': "'Nenhuma cor criada ainda'", 'v': []},
+    {'k': 'CoresSelect.callback:resposta:7ebca420', 'g': 'Menu de cores', 'p': 'resposta', 'e': 0, 'x': "'❌ Só funciona dentro do servidor.'", 'v': []},
+    {'k': 'CoresSelect.callback:resposta:c5e49d93', 'g': 'Menu de cores', 'p': 'resposta', 'e': 0, 'x': "'❌ Esse cargo de cor não existe mais.'", 'v': []},
+    {'k': 'CoresSelect.callback:resposta:23af4980', 'g': 'Menu de cores', 'p': 'resposta', 'e': 0, 'x': "f'🗑️ Cor {{cargo}} removida.'", 'v': ['cargo']},
+    {'k': 'CoresSelect.callback:resposta:1ddad640', 'g': 'Menu de cores', 'p': 'resposta', 'e': 0, 'x': "f'✨ Cor {{cargo}} aplicada!'", 'v': ['cargo']},
+    {'k': 'CoresSelect.callback:resposta:fb50a7f9', 'g': 'Menu de cores', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão para mexer nesse cargo. Coloque o cargo do bot acima dos cargos de cor.'", 'v': []},
+    {'k': 'CoresSelect.callback:resposta:bff6ae75', 'g': 'Menu de cores', 'p': 'resposta', 'e': 0, 'x': "'❌ Deu erro ao trocar a cor, tente de novo.'", 'v': []},
+    {'k': 'cmd_cores:resposta:628e8fe0', 'g': '/cores', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido para enviar o painel.'", 'v': []},
+    {'k': 'cmd_cores:resposta:36777d02', 'g': '/cores', 'p': 'resposta', 'e': 0, 'x': "'❌ Ainda não há cores. Crie a primeira com `/criar_cor` e depois use `/cores`.'", 'v': []},
+    {'k': 'cmd_cores:resposta:a147987b', 'g': '/cores', 'p': 'resposta', 'e': 0, 'x': "f'✅ Painel de cores enviado em {{mencao}}!'", 'v': ['mencao']},
+    {'k': 'cmd_criar_cor:resposta:55090f38', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro do servidor.'", 'v': []},
+    {'k': 'cmd_criar_cor:resposta:343be5d6', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "f'❌ {{erro}}'", 'v': ['erro']},
+    {'k': 'cmd_criar_cor:resposta:37f826db', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão de **Gerenciar Cargos**.'", 'v': []},
+    {'k': 'cmd_criar_cor:resposta:2d24b0bc', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "f'❌ Erro ao criar o cargo: {{erro}}'", 'v': ['erro']},
+    {'k': 'cmd_criar_cor:resposta:3393ea25', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "f'✅ Cargo {{cargo}} criado (`{{nome_do_cargo}}`, cor `{{cargo_color}}`).'", 'v': ['cargo', 'nome_do_cargo', 'cargo_color']},
+    {'k': 'cmd_criar_cor:resposta:63ea3a61', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "f'\\n🎨 Adicionada ao painel de cores ({{feitos}} painel(is) atualizado(s)).'", 'v': ['feitos']},
+    {'k': 'cmd_criar_cor:resposta:edf56ea1', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "'\\n⚠️ Nenhum painel salvo ainda. Envie um novo com `/cores` ou aponte o antigo com `/editarpainel_cor` (opção `mensagem`).'", 'v': []},
+    {'k': 'cmd_criar_cor:resposta:afd4a8e9', 'g': '/criar_cor', 'p': 'resposta', 'e': 0, 'x': "f'\\n⚠️ {{falhas}} painel(is) não consegui atualizar.'", 'v': ['falhas']},
+    {'k': 'cmd_remover_cor:resposta:55090f38', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro do servidor.'", 'v': []},
+    {'k': 'cmd_remover_cor:resposta:f4b9b7cc', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Esse cargo não está no painel de cores. Escolha um cargo que apareça no menu do `/cores`.'", 'v': []},
+    {'k': 'cmd_remover_cor:resposta:ca5ff3cc', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "f'🗑️ Cor **{{nome_cargo}}** removida do painel ({{feitos}} painel(is) atualizado(s)).'", 'v': ['nome_cargo', 'feitos']},
+    {'k': 'cmd_remover_cor:resposta:afd4a8e9', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "f'\\n⚠️ {{falhas}} painel(is) não consegui atualizar.'", 'v': ['falhas']},
+    {'k': 'cmd_remover_cor:resposta:d90b1fa3', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "'\\n🧹 Cargo apagado do servidor.'", 'v': []},
+    {'k': 'cmd_remover_cor:resposta:1c3fe9dd', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "'\\n⚠️ Não consegui apagar o cargo. Coloque o cargo do bot acima dele e dê a permissão **Gerenciar Cargos**.'", 'v': []},
+    {'k': 'cmd_remover_cor:resposta:124e3483', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "f'\\n⚠️ Erro ao apagar o cargo: {{erro}}'", 'v': ['erro']},
+    {'k': 'cmd_remover_cor:resposta:cd867acc', 'g': '/remover_cor', 'p': 'resposta', 'e': 0, 'x': "'\\nO cargo continua no servidor.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:eccb2edf', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Não entendi a `mensagem`. Mande o link da mensagem (botão direito → Copiar link) ou o ID dela estando no mesmo canal.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:6949f4e9', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Não achei essa mensagem (ou não tenho acesso).'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:59351404', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'📌 Painel passou a ser acompanhado.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:65227b12', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Escolha o `cargo` para essa ação.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:343be5d6', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'❌ {{erro}}'", 'v': ['erro']},
+    {'k': 'cmd_editar_painel_cor:resposta:adfc66b0', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Use um emoji normal (ex: 🍑). Emoji customizado não funciona no menu.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:ee7a131e', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'❌ Já existe outra cor chamada **{{nome_final}}** no painel.'", 'v': ['nome_final']},
+    {'k': 'cmd_editar_painel_cor:resposta:f21bb173', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'🎨 Cor {{cargo}} {{acao}}: {{nome_final}}'", 'v': ['cargo', 'acao', 'nome_final']},
+    {'k': 'cmd_editar_painel_cor:resposta:52776c7e', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ Esse cargo não está no painel de cores.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:6ba7a9b1', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'❌ O painel precisa ter pelo menos 1 cor.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:495704b7', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'🗑️ {{cargo}} saiu do painel (o cargo continua no servidor).'", 'v': ['cargo']},
+    {'k': 'cmd_editar_painel_cor:resposta:ddb32d36', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'✅ {{feitos}} painel(is) atualizado(s).'", 'v': ['feitos']},
+    {'k': 'cmd_editar_painel_cor:resposta:80ced90d', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "'⚠️ Nenhum painel salvo. Envie um novo com `/cores` ou use a opção `mensagem`.'", 'v': []},
+    {'k': 'cmd_editar_painel_cor:resposta:89096d0a', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'⚠️ {{falhas}} painel(is) não consegui atualizar.'", 'v': ['falhas']},
+    {'k': 'cmd_editar_painel_cor:resposta:be4f701d', 'g': '/editarpainel_cor', 'p': 'resposta', 'e': 0, 'x': "f'📊 Cores no menu: {{cargos_cores}}/{MAX_CORES}'", 'v': ['cargos_cores']},
+    {'k': 'cmd_stats_farm:descricao:5145200e', 'g': '/statsfarm', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('STATS', 'FARM', f'{{farm}}', [f'Pedidos pegos: `{{plural}}`'])", 'v': ['farm', 'plural']},
+    {'k': 'cmd_stats_farm:resposta:f7467f1d', 'g': '/statsfarm', 'p': 'resposta', 'e': 0, 'x': "'📭 Ainda não há pedidos registrados. A contagem começa a valer a partir de agora.'", 'v': []},
+    {'k': 'cmd_stats_farm:descricao:06635811', 'g': '/statsfarm', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('STATS', 'FARMS', 'Ranking de pedidos pegos.', '{linhas}')", 'v': ['linhas']},
+    {'k': 'cmd_stats_farm:cor:1', 'g': '/statsfarm', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'cmd_stats_farm:rodape:7c03a187', 'g': '/statsfarm', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services • Contagem desde o registro de pedidos'", 'v': []},
+    {'k': 'montar_embed_boost:descricao:0a55db94', 'g': 'Mensagem de boost', 'p': 'descricao', 'e': 1, 'x': "f'**✿ᰍ⠀﹒⠀<a:v_bow:1580280726841204846> ⠀﹒⠀`B` `O` `O` `S` `T`⠀﹒⠀⩇⩇\\n𓄲⠀﹒⠀`🍄`१⠀﹒⠀REC__EBIDO__⠀﹒⠀❜୧\\n{SEP_TEXTO}\\n### ✿꣑⠀﹒*❜*<a:hutao_bye_bye:1581120156568920186> ﹒Muito __obrigada__ pelo Boost﹒*!*!\\n𓏵\\u200e⠀﹒⠀*✿ᰍ*⠀﹒⠀Seu apoio deixou a Boo Tao Services ainda mais especial⠀﹒⠀⏒⏒\\n <:HuTao_Adorable:1581129233139368117> ⠀﹒⠀❜`🍓`⠀﹒⠀Esperamos continuar contando com você por aqui.\\nObrigada por fazer parte da nossa comunidade﹒⠀*!*!⠀﹒⠀<:stardew_telefone:1581090438943871067> \\n{SEP_TEXTO}\\n-# *!*!⠀﹒⠀͏𝜚⠀﹒⠀nf2u: damselette.y⠀﹒⠀͏✿१\\n{DECOR_FECHO_B}'", 'v': []},
+    {'k': 'montar_embed_seja_boost:descricao:38adc293', 'g': 'Vantagens do boost', 'p': 'descricao', 'e': 1, 'x': "f'**✿ᰍ⠀﹒⠀<a:v_bow:1580280726841204846> ⠀﹒⠀RECO__MPENSAS __⠀﹒⠀⩇⩇\\n𓄲⠀﹒⠀`🍄`१⠀﹒⠀`B` `O` `O` `S` `T` `S` ⠀﹒⠀❜୧\\n{SEP_TEXTO}\\n### ✿꣑⠀﹒*❜*<a:hutao_bye_bye:1581120156568920186> ﹒Confira as __vantagens__ de dar Boost﹒*!*!\\n<a:e_red_noodle:1558939792224297080> ⠀﹒⠀⩇⩇⠀﹒1 Boost: cargo <@&1425885452488937594> \\n<a:e_red_noodle:1558939792224297080> ⠀﹒⠀⩇⩇⠀﹒2 Boosts: cargo <@&1542309237642895421>\\n{SEP_TEXTO}\\n### ✿१⠀﹒⠀<:Hutao_Excited:1581138551691550861> ⠀﹒⠀`RECOMPENSAS`:\\n𓄲⠀﹒⠀`01`⠀﹒⠀<:v_lacinho:1580280717093503148> ⠀﹒⠀¹Boost: 5% OFF, cargo exclusivo, prioridade no atendimento e acesso duplo em sorteio﹒⠀*!*!⠀﹒⠀<:stardew_telefone:1581090438943871067> \\n𓄲⠀﹒⠀`02`⠀﹒⠀<:v_lacinho:1580280717093503148> ⠀﹒⠀²Boosts: 10% OFF, cargo Booster II, prioridade especial, acesso triplo em sorteios e promoções exclusivas﹒*!*!\\n{SEP_TEXTO}\\n{DECOR_FECHO_B}'", 'v': []},
+    {'k': 'PainelBotaoDinamico.callback:resposta:102de139', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Este botão não existe mais.'", 'v': []},
+    {'k': 'PainelBotaoDinamico.callback:resposta:c4d2c88b', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'\\u200b'", 'v': []},
+    {'k': 'PainelBotaoDinamico.callback:descricao:c4d2c88b', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "'\\u200b'", 'v': []},
+    {'k': 'PainelBotaoDinamico.callback:resposta:2f20e4db', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Este botão não tem uma ação configurada.'", 'v': []},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:7d1a65f7', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ O cargo deste botão não foi encontrado.'", 'v': []},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:c744fe80', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Por segurança, botões não podem entregar cargos de administrador.'", 'v': []},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:cc9b12b4', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "f'✅ Você já tem o cargo {{cargo}}.'", 'v': ['cargo']},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:5fe17bc0', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "f'➖ Cargo {{cargo}} removido.'", 'v': ['cargo']},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:bbebe4ab', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "f'✅ Você recebeu o cargo {{cargo}}!'", 'v': ['cargo']},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:70c88198', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Não consigo mexer nesse cargo. Coloque o cargo do bot **acima** dele e dê a permissão *Gerenciar Cargos*.'", 'v': []},
+    {'k': 'PainelBotaoDinamico._cargo:resposta:de0625c5', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Não deu para atualizar seu cargo agora. Tente de novo.'", 'v': []},
+    {'k': 'embed_setup_painel:descricao:6bad18f2', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "f'**Embed**\\n⪩⠀Título: {{valor}}\\n⪩⠀Descrição: {{valor2}} caracteres\\n⪩⠀Imagem: {{valor3}} • Thumbnail: {{valor4}}\\n\\n**Botões ({{pagamento}}/{MAX_BOTOES_PAINEL})**\\n{{lista}}\\n\\n**Publicado em:** {{publicado}}'", 'v': ['valor', 'valor2', 'valor3', 'valor4', 'pagamento', 'lista', 'publicado']},
+    {'k': 'embed_setup_painel:titulo:8738d6cc', 'g': '/setuptabelas', 'p': 'titulo', 'e': 1, 'x': "f'Setup Tabelas {{slot}}'", 'v': ['slot']},
+    {'k': '_ViewDoDono.interaction_check:resposta:5fb51eb9', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Este painel é de quem usou o comando.'", 'v': []},
+    {'k': 'ModalEmbedPainel:janela:4f5da8bf', 'g': '/setuptabelas', 'p': 'janela', 'e': 0, 'x': "'Editar embed'", 'v': [], 'alvo': ['ModalEmbedPainel', '', 'title']},
+    {'k': 'ModalEmbedPainel.__init__:campo:1aa89257', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Título (opcional)'", 'v': []},
+    {'k': 'ModalEmbedPainel.__init__:campo:4c7ef474', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Descrição (aceita a decoração/emojis)'", 'v': []},
+    {'k': 'ModalEmbedPainel.__init__:campo:dd5968ae', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Imagem grande (link, opcional)'", 'v': []},
+    {'k': 'ModalEmbedPainel.__init__:campo:ffaa8b74', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Thumbnail (link, opcional)'", 'v': []},
+    {'k': 'ModalEmbedPainel.__init__:campo:6aff8cb9', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Rodapé (opcional)'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:janela:f80b70d2', 'g': '/setuptabelas', 'p': 'janela', 'e': 0, 'x': "'Editar botão'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:janela:760508e3', 'g': '/setuptabelas', 'p': 'janela', 'e': 0, 'x': "'Novo botão'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:campo:d2f0f252', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Nome do botão'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:campo:e62b85c8', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Emoji do botão (opcional)'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:dica:79f8db19', 'g': '/setuptabelas', 'p': 'dica', 'e': 0, 'x': "'Ex.: 🔥 ou <:nome:123456789>'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:campo:16363519', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Cor: vermelho, cinza, azul ou verde'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:campo:eb192ddf', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Mensagem de confirmação (opcional)'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:campo:81d5e650', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Mensagem que a pessoa vai ver'", 'v': []},
+    {'k': 'ModalBotaoPainel.__init__:campo:fca90807', 'g': '/setuptabelas', 'p': 'campo', 'e': 0, 'x': "'Título da mensagem (opcional)'", 'v': []},
+    {'k': 'ModalBotaoPainel.on_submit:resposta:d63be228', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ O botão precisa de um nome ou de um emoji.'", 'v': []},
+    {'k': 'ModalBotaoPainel.on_submit:resposta:206d1c3d', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Emoji inválido. Use um emoji comum ou um do servidor (ex.: `<:nome:123456789>`).'", 'v': []},
+    {'k': 'ModalBotaoPainel.on_submit:resposta:7fbeaf76', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "f'❌ Limite de {MAX_BOTOES_PAINEL} botões por painel.'", 'v': []},
+    {'k': 'EscolherAcaoView._escolheu:titulo:85ed51b4', 'g': '/setuptabelas', 'p': 'titulo', 'e': 1, 'x': "'Escolha o cargo'", 'v': []},
+    {'k': 'EscolherAcaoView._escolheu:descricao:fb1c3356', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "'Selecione o cargo que o botão vai entregar.'", 'v': []},
+    {'k': 'EscolherAcaoView.voltar:botao:bb2e6967', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Voltar'", 'v': [], 'alvo': ['EscolherAcaoView', 'voltar', 'label']},
+    {'k': 'EscolherCargoView.escolher:placeholder:85ed51b4', 'g': '/setuptabelas', 'p': 'placeholder', 'e': 0, 'x': "'Escolha o cargo'", 'v': [], 'alvo': ['EscolherCargoView', 'escolher', 'placeholder']},
+    {'k': 'EscolherCargoView.escolher:resposta:7c52871f', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Esse cargo não pode ser entregue por botão (@everyone ou cargo de bot/integração).'", 'v': []},
+    {'k': 'EscolherCargoView.escolher:resposta:4e7008eb', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Por segurança, botões não entregam cargos de administrador.'", 'v': []},
+    {'k': 'EscolherCargoView.voltar:botao:bb2e6967', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Voltar'", 'v': [], 'alvo': ['EscolherCargoView', 'voltar', 'label']},
+    {'k': 'SelecionarBotaoView.voltar:botao:bb2e6967', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Voltar'", 'v': [], 'alvo': ['SelecionarBotaoView', 'voltar', 'label']},
+    {'k': 'PublicarCanalView.escolher:placeholder:1b3f9f59', 'g': '/setuptabelas', 'p': 'placeholder', 'e': 0, 'x': "'Escolha o canal para publicar'", 'v': [], 'alvo': ['PublicarCanalView', 'escolher', 'placeholder']},
+    {'k': 'PublicarCanalView.escolher:resposta:2df4be00', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Canal inválido.'", 'v': []},
+    {'k': 'PublicarCanalView.escolher:resposta:0adc0ca7', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Adicione pelo menos um botão antes de publicar.'", 'v': []},
+    {'k': 'PublicarCanalView.escolher:resposta:043d3fc0', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão para enviar mensagens nesse canal.'", 'v': []},
+    {'k': 'PublicarCanalView.voltar:botao:bb2e6967', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Voltar'", 'v': [], 'alvo': ['PublicarCanalView', 'voltar', 'label']},
+    {'k': 'PainelSetupView.editar_embed:botao:4f5da8bf', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Editar embed'", 'v': [], 'alvo': ['PainelSetupView', 'editar_embed', 'label']},
+    {'k': 'PainelSetupView.adicionar:botao:b7c46d82', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Adicionar botão'", 'v': [], 'alvo': ['PainelSetupView', 'adicionar', 'label']},
+    {'k': 'PainelSetupView.adicionar:resposta:7fbeaf76', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "f'❌ Limite de {MAX_BOTOES_PAINEL} botões por painel.'", 'v': []},
+    {'k': 'PainelSetupView.adicionar:titulo:760508e3', 'g': '/setuptabelas', 'p': 'titulo', 'e': 1, 'x': "'Novo botão'", 'v': []},
+    {'k': 'PainelSetupView.adicionar:descricao:f88b1479', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "'Escolha o que o botão vai fazer quando alguém clicar.'", 'v': []},
+    {'k': 'PainelSetupView.editar_botao:botao:f80b70d2', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Editar botão'", 'v': [], 'alvo': ['PainelSetupView', 'editar_botao', 'label']},
+    {'k': 'PainelSetupView.editar_botao:resposta:d77e5afb', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Ainda não há botões.'", 'v': []},
+    {'k': 'PainelSetupView.editar_botao:titulo:f80b70d2', 'g': '/setuptabelas', 'p': 'titulo', 'e': 1, 'x': "'Editar botão'", 'v': []},
+    {'k': 'PainelSetupView.editar_botao:descricao:f358522c', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "'Escolha qual botão editar.'", 'v': []},
+    {'k': 'PainelSetupView.remover:botao:1c9a2625', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Remover botão'", 'v': [], 'alvo': ['PainelSetupView', 'remover', 'label']},
+    {'k': 'PainelSetupView.remover:resposta:d77e5afb', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Ainda não há botões.'", 'v': []},
+    {'k': 'PainelSetupView.remover:titulo:1c9a2625', 'g': '/setuptabelas', 'p': 'titulo', 'e': 1, 'x': "'Remover botão'", 'v': []},
+    {'k': 'PainelSetupView.remover:descricao:53ff28e7', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "'Escolha qual botão remover.'", 'v': []},
+    {'k': 'PainelSetupView.previa:botao:4ef748d5', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Prévia'", 'v': [], 'alvo': ['PainelSetupView', 'previa', 'label']},
+    {'k': 'PainelSetupView.publicar:botao:dabd426c', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Publicar'", 'v': [], 'alvo': ['PainelSetupView', 'publicar', 'label']},
+    {'k': 'PainelSetupView.publicar:titulo:76d881ff', 'g': '/setuptabelas', 'p': 'titulo', 'e': 1, 'x': "'Publicar painel'", 'v': []},
+    {'k': 'PainelSetupView.publicar:descricao:ec36f5b0', 'g': '/setuptabelas', 'p': 'descricao', 'e': 1, 'x': "'Escolha o canal onde o painel vai ser enviado.'", 'v': []},
+    {'k': 'PainelSetupView.atualizar:botao:c9e6afce', 'g': '/setuptabelas', 'p': 'botao', 'e': 0, 'x': "'Atualizar publicada'", 'v': [], 'alvo': ['PainelSetupView', 'atualizar', 'label']},
+    {'k': 'PainelSetupView.atualizar:resposta:eadb2ab4', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Este painel ainda não foi publicado. Use **Publicar**.'", 'v': []},
+    {'k': 'PainelSetupView.atualizar:resposta:9c6221f5', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ A mensagem publicada foi apagada. Use **Publicar** de novo.'", 'v': []},
+    {'k': 'PainelSetupView.atualizar:resposta:906bcb82', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Não tenho permissão para editar a mensagem.'", 'v': []},
+    {'k': '_abrir_setup_painel:resposta:55090f38', 'g': '/setuptabelas', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro do servidor.'", 'v': []},
+    {'k': '_cantinho_abrir_ticket:resposta:c56552ec', 'g': 'Botão de abrir ticket dos modelos', 'p': 'resposta', 'e': 0, 'x': "'✿ Escolha o jogo do seu pedido.'", 'v': []},
+    {'k': '_cantinho_abrir_suporte:resposta:fa4335d0', 'g': 'Botão de abrir suporte dos modelos', 'p': 'resposta', 'e': 0, 'x': "'✿ Escolha o motivo e aperte **Enviar**.'", 'v': []},
+]
+
+LISTAS_CANTINHO = [
+    dict(chave="giros_script_abaixo", rotulo="Giros Script, exploração baixa", tipo="precos", alvo=PACOTES_GIROS["script"]["abaixo"]),
+    dict(chave="giros_script_acima", rotulo="Giros Script, exploração alta", tipo="precos", alvo=PACOTES_GIROS["script"]["acima"]),
+    dict(chave="giros_manual_abaixo", rotulo="Giros Manual, exploração baixa", tipo="precos", alvo=PACOTES_GIROS["manual"]["abaixo"]),
+    dict(chave="giros_manual_acima", rotulo="Giros Manual, exploração alta", tipo="precos", alvo=PACOTES_GIROS["manual"]["acima"]),
+    dict(chave="pix_minutos", rotulo="Minutos até o Pix expirar", tipo="numero", var="EXPIRACAO_PIX_MINUTOS"),
+    dict(chave="meta_tickets", rotulo="Tickets no mês para ganhar o cargo de fidelidade", tipo="numero", var="META_TICKETS_MES"),
+    dict(chave="nome_demanda", rotulo="Nome do canal de demanda (o número vai no fim)", tipo="texto", var="PREFIXO_DEMANDA"),
+    dict(chave="nome_membros", rotulo="Nome do canal de membros (o número vai no fim)", tipo="texto", var="PREFIXO_NOME"),
+]
+
+
+
 CANTINHO = Cantinho(
-    bot, globals(), CAMPOS_CANTINHO, padroes=_padroes_cantinho, guild_padrao="",
+    bot, globals(), CAMPOS_CANTINHO, padroes=_padroes_cantinho,
+    textos=TEXTOS_CANTINHO, listas=LISTAS_CANTINHO, formulario=FORMULARIO_PADRAO, guild_padrao="",
     abrir_ticket=_cantinho_abrir_ticket, abrir_suporte=_cantinho_abrir_suporte, extra=_acao_cores_site,
 )
 
