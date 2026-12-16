@@ -271,13 +271,14 @@ class Cantinho:
     """
 
     def __init__(self, bot, g: dict, campos: list, *, padroes=None, guild_padrao="",
-                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False):
+                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, foto=False):
         self.bot, self.g, self.campos = bot, g, campos
         self.padroes_fn = padroes or (lambda guild: {})
         self.guild_padrao = guild_padrao
         self.abrir_ticket, self.abrir_suporte = abrir_ticket, abrir_suporte
         self.transporte = transporte
         self.sorteio = sorteio
+        self.foto_padrao = foto  # aviso de troca de foto já ligado de fábrica
         self._sujos: set[str] = set()  # sorteios com o contador do botão para atualizar
         self.cfg: dict = {}
         self.versao = -1
@@ -379,7 +380,7 @@ class Cantinho:
         info = {
             "bot": {"nome": b.user.name, "av": b.user.display_avatar.url, "id": str(b.user.id)},
             "guilds": [{"id": str(x.id), "nome": x.name} for x in b.guilds][:50],
-            "tem_sorteio": self.sorteio, "sorteios": self._lista_sorteios() if self.sorteio else [],
+            "tem_sorteio": self.sorteio, "foto_padrao": self.foto_padrao, "sorteios": self._lista_sorteios() if self.sorteio else [],
             "guild": None, "avisos": list(self.avisos.values()),
             "nativos": sorted(c.name for c in b.tree.get_commands()),
             "campos": [{k: c.get(k) for k in ("chave", "rotulo", "grupo", "tipo", "ajuda")}
@@ -542,7 +543,7 @@ class Cantinho:
 
     async def _foto(self, m: discord.Member, velha, nova):
         mod = self.secao("moderacao")
-        if not mod.get("foto", True) or m.bot:
+        if not mod.get("foto", self.foto_padrao) or m.bot:
             return
         canal = m.guild.get_channel(_int(mod.get("canal_foto")) or _int(self.g.get("ID_CANAL_LOGS")))
         if not isinstance(canal, discord.TextChannel):
