@@ -1,7 +1,6 @@
 import ast
 import asyncio
 import base64
-import inspect
 import io
 import json
 import math
@@ -22,6 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from transcript_html import gerar_transcript_html
+from cantinho import Cantinho, embed_para_msg
 
 # ==============================================================================
 # 🎨 PADRÃO VISUAL — BOO TAO SERVICES (TUDO VERMELHO) + MODELOS DE TEXTO
@@ -232,7 +232,7 @@ ID_CARGO_FIDELIDADE = 1485359649292292178
 META_TICKETS_MES = 3
 
 
-CATEGORIAS_TICKET_DEMANDA: tuple[int, ...] = ()  # /definir_categorias
+CATEGORIAS_TICKET_DEMANDA: tuple[int, ...] = ()
 ID_CANAL_VOZ_DEMANDA = 0
 PREFIXO_DEMANDA = "⩇⩇﹒demanda﹒⚘१﹕"
 
@@ -247,7 +247,7 @@ ID_CANAL_FEEDBACK_5_ESTRELAS = 0
 # ==============================================================================
 # 🤝 CONFIGURAÇÕES DE PARCERIA
 # ==============================================================================
-ID_CANAL_PARCERIAS = 0  # /definir_canal_parceria
+ID_CANAL_PARCERIAS = 0
 ID_CARGO_PING_PARCERIA = 1545870930134437970
 ID_CARGO_PARCEIRO = 1478016451616047185
 ID_CARGO_PROMOTOR = 1568424915303141386
@@ -273,7 +273,7 @@ _lock_demanda = asyncio.Lock()
 # ==============================================================================
 # 🎨 EMOJIS E IMAGENS
 # ==============================================================================
-EMOJI_ASSUMIR = "<a:hutaolick1:1511450421263208460>"  # /definir_emoji_assumir_pedido
+EMOJI_ASSUMIR = "<a:hutaolick1:1511450421263208460>"
 ID_EMOJI_ASSUMIR = 1511450421263208460
 EMOJI_REACAO_PEDIDO = "<a:hutaolick1:1511450421263208460>"
 ID_EMOJI_REACAO_PEDIDO = 1511450421263208460
@@ -292,6 +292,7 @@ IMAGEM_BANNER_PEDIDO_MANUAL = ""
 IMAGEM_EXEMPLO_FEEDBACK_FARM = ""
 
 COR_EMBED = COR_VERMELHO
+COR_CANTINHO = "#e62e2e"
 
 OPCOES_JOGO_PEDIDO = [
     app_commands.Choice(name="Genshin", value="Genshin"),
@@ -859,6 +860,23 @@ class SeletorJogoSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction):
         jogo = self.values[0]
         await interaction.response.send_modal(FormularioTicketModal(jogo))
+
+
+class NovoPedidoView(discord.ui.View):
+    """Botão do /feedback: abre o formulário para um pedido novo (novo ticket)."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="⚘१﹒⠀Fazer novo pedido﹑ 𖹭", style=discord.ButtonStyle.primary,
+                       custom_id="boo_novo_pedido")
+    async def novo_pedido(self, interaction: discord.Interaction, button: discord.ui.Button):
+        v = discord.ui.View(timeout=600)
+        v.add_item(SeletorJogoSelect())
+        await interaction.response.send_message(
+            "✿ Escolha o jogo do seu novo pedido e preencha o formulário. Um ticket novo será aberto pra você.",
+            view=v, ephemeral=True,
+        )
 
 
 class PainelTicketView(discord.ui.View):
@@ -1508,10 +1526,12 @@ class BooTaoBot(commands.Bot):
     async def setup_hook(self):
         await init_db_loja()
         await init_db_cores()
-        await carregar_config()  # valores dos comandos /definir_*
+        await carregar_config()  # valores salvos antes do site
+        CANTINHO.aplicar()  # o que foi escolhido no site vale mais
         await init_db_paineis()
         self.add_dynamic_items(PainelBotaoDinamico)  # botões dos painéis /setuptabelas
         self.add_view(PainelTicketView())
+        self.add_view(NovoPedidoView())
         self.add_view(ControlesTicketView())
         self.add_view(ViewBotaoLogin())
         self.add_view(CargosFarmView())
@@ -1532,8 +1552,9 @@ class BooTaoBot(commands.Bot):
         if not atualizar_contador.is_running():
             atualizar_contador.start()
         self.tree.interaction_check = checar_permissao_global
+        CANTINHO.iniciar()
         cmds = await self.tree.sync()
-        print(f"[Boo Tao] VERSÃO v9 · {len(cmds)} comandos sincronizados · limpar_cores={'limpar_cores' in [c.name for c in cmds]} · boasvindas={'definir_boasvindas' in [c.name for c in cmds]}")
+        print(f"[Boo Tao] {len(cmds)} comandos sincronizados")
 
 
 bot = BooTaoBot()
@@ -1860,7 +1881,7 @@ class ModalCadastroFarm(discord.ui.Modal, title="Cadastro de Farm"):
         if not isinstance(canal_forum, discord.ForumChannel):
             await interaction.response.send_message(
                 f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ O canal `1574244442032832613` não foi encontrado como Fórum.",
+                f"❌ O canal `{ID_FORUM_PEDIDOS_FINALIZADOS}` não foi encontrado como Fórum.",
                 ephemeral=True,
             )
             return
@@ -2052,7 +2073,7 @@ class ModalTopicoPedidos(discord.ui.Modal, title="Cadastro de Farm — Tópico")
         if not isinstance(canal_forum, discord.ForumChannel):
             await interaction.response.send_message(
                 f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ O canal `1574244442032832613` não foi encontrado como Fórum.",
+                f"❌ O canal `{ID_FORUM_PEDIDOS_FINALIZADOS}` não foi encontrado como Fórum.",
                 ephemeral=True,
             )
             return
@@ -2163,7 +2184,7 @@ async def _limpar_banners_feedback_antigos(canal: discord.TextChannel):
 
 async def atualizar_sticky_feedback(canal: discord.TextChannel):
     if not IMAGEM_BANNER_FEEDBACK_GALERIA:
-        return  # sem imagem definida (/definir_imagem), sem banner fixo
+        return  # sem imagem no site, sem banner fixo
     async with _lock_feedback_rodape:
         await _limpar_banners_feedback_antigos(canal)
         await canal.send(embed=montar_embed_galeria_feedback())
@@ -3049,7 +3070,7 @@ async def criar_pedido_script(
 
     if not ID_CARGO_EQUIPE_SCRIPT:
         await interaction.response.send_message(
-            "❌ O cargo **Script** ainda não foi definido. Use `/definir_cargoscript`.",
+            "❌ O cargo **Script** ainda não foi definido. Escolha no site, no Cantinho Boo.",
             ephemeral=True,
         )
         return
@@ -3129,7 +3150,7 @@ async def criar_pedido_manual(
 
     if not ID_CARGO_EQUIPE_MANUAL:
         await interaction.response.send_message(
-            "❌ O cargo **Manual** ainda não foi definido. Use `/definir_cargomanual`.",
+            "❌ O cargo **Manual** ainda não foi definido. Escolha no site, no Cantinho Boo.",
             ephemeral=True,
         )
         return
@@ -3222,6 +3243,20 @@ async def fechar_ticket(interaction: discord.Interaction):
     nome_arquivo = f"transcript-{canal.name}.html"
     conteudo_bytes = await gerar_transcript_html(canal, interaction.user)
 
+    # 🌐 guarda no cantinho do site (só o cliente do ticket e quem cuida do bot conseguem abrir)
+    _m = re.search(r"Ticket de (\d+)", canal.topic or "")
+    link_transcript_site = await CANTINHO.salvar_transcript(
+        canal, int(_m.group(1)) if _m else None, interaction.user, conteudo_bytes
+    )
+
+    def _botao_transcript_site():
+        if not link_transcript_site or not link_transcript_site.startswith("https://"):
+            return discord.utils.MISSING
+        v = discord.ui.View(timeout=None)
+        v.add_item(discord.ui.Button(label="Ver transcript no site", emoji="🌐",
+                                     style=discord.ButtonStyle.link, url=link_transcript_site))
+        return v
+
     canal_logs = (
         interaction.guild.get_channel(ID_CANAL_LOGS) if interaction.guild else None
     )
@@ -3229,6 +3264,7 @@ async def fechar_ticket(interaction: discord.Interaction):
         await canal_logs.send(
             content=f"📄 Transcript de **#{canal.name}** (fechado por {interaction.user.mention})",
             file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
+            view=_botao_transcript_site(),
         )
 
     cliente_id: int | None = None
@@ -3265,6 +3301,7 @@ async def fechar_ticket(interaction: discord.Interaction):
                     color=COR_VERMELHO,
                 ),
                 file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
+                view=_botao_transcript_site(),
             )
             await cliente.send(
                 embed=montar_embed_avalie_pv(canal.name, nome_guild),
@@ -3288,18 +3325,35 @@ async def fechar_ticket(interaction: discord.Interaction):
     description="Marca o pedido como entregue e envia o pedido de feedback",
 )
 @app_commands.describe(
-    cliente="O cliente que fez o pedido",
     responsavel="Quem realizou o atendimento (opcional, padrão é você)",
 )
 async def concluido(
     interaction: discord.Interaction,
-    cliente: discord.Member,
     responsavel: discord.Member | None = None,
 ):
     await interaction.response.defer(ephemeral=True)
 
     canal = interaction.channel
     atendente = responsavel or interaction.user
+    cliente = None
+
+    # 🍒 o bot descobre sozinho quem abriu o ticket (está no tópico do canal: "Ticket de <id>")
+    if cliente is None and isinstance(canal, discord.TextChannel) and canal.topic:
+        _m = re.search(r"Ticket de (\d+)", canal.topic)
+        if _m and interaction.guild:
+            _uid = int(_m.group(1))
+            cliente = interaction.guild.get_member(_uid)
+            if cliente is None:
+                try:
+                    cliente = await interaction.guild.fetch_member(_uid)
+                except discord.HTTPException:
+                    cliente = None
+    if cliente is None:
+        await interaction.followup.send(
+            "❌ Não achei quem abriu este ticket. Use o comando dentro do canal do ticket.",
+            ephemeral=True,
+        )
+        return
 
     if isinstance(canal, discord.TextChannel):
         registrar_responsavel_ticket(canal.id, atendente.id)
@@ -3330,11 +3384,13 @@ async def concluido(
         description=modelo_texto_2(
             "PEDIDO",
             "FINALIZADO",
-            f"Sua opinião faz a diferença! Deixe uma avaliação no canal de [feedback](https://discord.com/channels/{guild_id}/{ID_CANAL_FEEDBACK}).",
+            "Sua opinião faz a diferença! Deixe uma avaliação no "
+            + _link_canal(guild_id, ID_CANAL_FEEDBACK, "canal de feedback") + ".",
             [
                 "Além de nos ajudar a melhorar, sua avaliação transmite confiança para novos clientes.",
                 f"Obrigado por fazer parte da {NOME_LOJA}",
-                f"Avalie o atendente: {atendente.mention}",
+                f"Na sua avaliação, marque quem te atendeu: {atendente.mention}",
+                "Quer fazer outro pedido? Aperte Fazer novo pedido aqui embaixo.",
             ],
         )
     )
@@ -3348,14 +3404,15 @@ async def concluido(
     embed_entregue.timestamp = discord.utils.utcnow()
     embed_entregue.set_image(url=IMAGEM_BANNER_FEEDBACK)
 
-    view_entregue = discord.ui.View(timeout=None)
-    view_entregue.add_item(
-        discord.ui.Button(
-            label="⚘१﹒⠀Avaliar atendimento﹑ 𖹭",
-            style=discord.ButtonStyle.link,
-            url=f"https://discord.com/channels/{guild_id}/{ID_CANAL_FEEDBACK}",
+    view_entregue = NovoPedidoView()
+    if ID_CANAL_FEEDBACK:
+        view_entregue.add_item(
+            discord.ui.Button(
+                label="⚘१﹒⠀Avaliar atendimento﹑ 𖹭",
+                style=discord.ButtonStyle.link,
+                url=f"https://discord.com/channels/{guild_id}/{ID_CANAL_FEEDBACK}",
+            )
         )
-    )
 
     if isinstance(canal, discord.TextChannel):
         await canal.send(
@@ -5307,10 +5364,10 @@ async def cmd_stats_farm(
 
 
 # ==============================================================================
-# ⚙️ CONFIGURAÇÃO POR COMANDO (/definir_*)
+# ⚙️ CONFIGURAÇÃO SALVA
 # ==============================================================================
-# Em vez de editar IDs no código, use os comandos /definir_*. Os valores ficam
-# salvos no banco (loja.db) e são carregados toda vez que o bot liga.
+# Agora tudo é escolhido no site (Cantinho Boo). Esta parte só lê o que já tinha
+# sido salvo antes com os comandos antigos, para você não precisar refazer.
 ID_CANAL_CORES = 0
 ID_CANAL_BOOST = 0
 ID_CANAL_SERVICOS = 0
@@ -5336,26 +5393,6 @@ CONFIG_ITENS: dict[str, tuple[str, ...]] = {
     "categoria_finalizados": ("ID_CATEGORIA_FINALIZADOS",),
 }
 
-# nomes bonitos para o /ver_configuracoes
-CONFIG_ROTULOS: dict[str, str] = {
-    "canal_parceria": "Canal de parcerias",
-    "canal_pedidosgeral": "Canal de pedidos (geral)",
-    "canal_cores": "Canal de cores",
-    "canal_logs": "Canal de logs",
-    "canal_contador": "Contador de membros",
-    "canal_pedidos_finalizados": "Canal de pedidos finalizados",
-    "canal_boost": "Canal de boost",
-    "canal_regras": "Canal de regras",
-    "canal_ticket": "Categoria dos tickets",
-    "canal_feedback": "Canal de feedback",
-    "canal_demanda": "Canal de demanda",
-    "canal_servicos": "Canal de serviços",
-    "canal_boasvindas": "Canal de boas-vindas",
-    "cargo_manual": "Cargo Manual",
-    "cargo_script": "Cargo Script",
-    "categoria_finalizados": "Categoria de finalizados",
-}
-
 EMOJI_ASSUMIR_PADRAO = "<a:hutaolick1:1511450421263208460>"
 
 
@@ -5364,16 +5401,6 @@ async def init_db_config():
         await db.execute(
             "CREATE TABLE IF NOT EXISTS config_servidor ("
             "chave TEXT PRIMARY KEY, valor TEXT NOT NULL)"
-        )
-        await db.commit()
-
-
-async def salvar_config(chave: str, valor: str):
-    async with aiosqlite.connect(DB_LOJA) as db:
-        await db.execute(
-            "INSERT INTO config_servidor (chave, valor) VALUES (?, ?) "
-            "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
-            (chave, valor),
         )
         await db.commit()
 
@@ -5422,237 +5449,8 @@ async def carregar_config():
                 _aplicar_config(chave, valor)
 
 
-async def _definir_config(chave: str, valor: int | str):
-    await salvar_config(chave, str(valor))
-    _aplicar_config(chave, str(valor))
-
-
 def mencao_canal(canal_id: int, fallback: str) -> str:
     return f"<#{canal_id}>" if canal_id else fallback
-
-
-def _fabricar_comando_config(
-    nome: str,
-    descricao: str,
-    chave: str,
-    tipo,
-    nome_param: str,
-    desc_param: str,
-    rotulo: str,
-):
-    """Cria um comando /definir_* que recebe 1 canal/categoria/cargo e salva."""
-
-    async def _cmd(interaction: discord.Interaction, **kwargs):
-        alvo = kwargs[nome_param]
-        await _definir_config(chave, alvo.id)
-
-        if chave == "canal_ticket":
-            # a categoria dos tickets também entra na contagem de demanda
-            if alvo.id not in CATEGORIAS_TICKET_DEMANDA:
-                novas = list(CATEGORIAS_TICKET_DEMANDA) + [alvo.id]
-                await _definir_config("categorias_demanda", json.dumps(novas))
-
-        extra = ""
-        if chave == "canal_contador":
-            try:
-                await atualizar_contador()
-            except Exception:
-                extra = "\n-# O nome será atualizado no próximo ciclo (até 5 minutos)."
-        elif chave == "canal_demanda" and interaction.guild:
-            try:
-                await atualizar_canal_voz_demanda(
-                    interaction.guild, obter_total_tickets_abertos(interaction.guild)
-                )
-            except Exception:
-                extra = "\n-# O nome será atualizado no próximo ciclo."
-
-        mencao = alvo.mention if hasattr(alvo, "mention") and not isinstance(
-            alvo, discord.CategoryChannel
-        ) else f"**{alvo.name}**"
-        await interaction.response.send_message(
-            f"✅ **{rotulo}** definido para {mencao}.{extra}", ephemeral=True
-        )
-
-    _cmd.__signature__ = inspect.Signature(
-        [
-            inspect.Parameter(
-                "interaction",
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                annotation=discord.Interaction,
-            ),
-            inspect.Parameter(
-                nome_param,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                annotation=tipo,
-            ),
-        ]
-    )
-    app_commands.describe(**{nome_param: desc_param})(_cmd)
-    comando = app_commands.Command(name=nome, description=descricao, callback=_cmd)
-    comando.default_permissions = discord.Permissions(administrator=True)
-    bot.tree.add_command(comando)
-
-
-_CANAL_TEXTO = discord.TextChannel
-_CANAL_VOZ_OU_TEXTO = discord.VoiceChannel | discord.TextChannel
-_CATEGORIA = discord.CategoryChannel
-
-for _args in (
-    ("definir_canal_parceria", "Define o canal de parcerias", "canal_parceria",
-     _CANAL_TEXTO, "canal", "Canal onde as parcerias são postadas", "Canal de parcerias"),
-    ("definir_canal_pedidosgeral", "Define o canal onde os pedidos (script/manual) são postados",
-     "canal_pedidosgeral", _CANAL_TEXTO, "canal", "Canal de pedidos geral", "Canal de pedidos"),
-    ("definir_canal_cores", "Define o canal de cores", "canal_cores",
-     _CANAL_TEXTO, "canal", "Canal do painel de cores", "Canal de cores"),
-    ("definir_canal_logs", "Define o canal de logs", "canal_logs",
-     _CANAL_TEXTO, "canal", "Canal de logs (tickets e convites)", "Canal de logs"),
-    ("definir_canal_contadordemembros", "Define o canal do contador de membros", "canal_contador",
-     _CANAL_VOZ_OU_TEXTO, "canal", "Canal que mostra o número de membros", "Contador de membros"),
-    ("definir_canal_finalizados", "Define o canal de pedidos finalizados (entregas)",
-     "canal_pedidos_finalizados", _CANAL_TEXTO, "canal", "Canal de pedidos finalizados",
-     "Canal de pedidos finalizados"),
-    ("definir_canal_regras", "Define o canal de regras", "canal_regras",
-     _CANAL_TEXTO, "canal", "Canal de regras", "Canal de regras"),
-    ("definir_canal_ticket", "Define a categoria onde os tickets são abertos", "canal_ticket",
-     _CATEGORIA, "categoria", "Categoria dos tickets", "Categoria dos tickets"),
-    ("definir_canal_feedback", "Define o canal de feedback", "canal_feedback",
-     _CANAL_TEXTO, "canal", "Canal de feedback", "Canal de feedback"),
-    ("definir_canal_demanda", "Define o canal de voz que mostra a demanda", "canal_demanda",
-     _CANAL_VOZ_OU_TEXTO, "canal", "Canal que mostra a demanda de tickets", "Canal de demanda"),
-    ("definir_canal_servicos", "Define o canal de serviços (usado nas boas-vindas)", "canal_servicos",
-     _CANAL_TEXTO, "canal", "Canal de serviços", "Canal de serviços"),
-    ("definir_cargomanual", "Define o cargo dos farms Manual", "cargo_manual",
-     discord.Role, "cargo", "Cargo marcado nos pedidos manuais", "Cargo Manual"),
-    ("definir_cargoscript", "Define o cargo dos farms Script", "cargo_script",
-     discord.Role, "cargo", "Cargo marcado nos pedidos script", "Cargo Script"),
-    ("definir_categoria_finalizados", "Define a categoria dos tickets finalizados",
-     "categoria_finalizados", _CATEGORIA, "categoria", "Categoria de finalizados",
-     "Categoria de finalizados"),
-):
-    _fabricar_comando_config(*_args)
-
-
-@bot.tree.command(
-    name="definir_canal_boost",
-    description="Define o canal onde sai a mensagem de agradecimento por boost",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(
-    canal="Canal de boost",
-    postar_vantagens="Também postar agora o painel com as vantagens de dar boost",
-)
-async def cmd_definir_canal_boost(
-    interaction: discord.Interaction,
-    canal: discord.TextChannel,
-    postar_vantagens: bool = False,
-):
-    await _definir_config("canal_boost", canal.id)
-    texto = f"✅ **Canal de boost** definido para {canal.mention}."
-    if postar_vantagens:
-        try:
-            await canal.send(embed=montar_embed_seja_boost())
-            texto += "\n-# Painel de vantagens postado."
-        except discord.Forbidden:
-            texto += "\n⚠️ Não tenho permissão para enviar mensagens nesse canal."
-    await interaction.response.send_message(texto, ephemeral=True)
-
-
-@bot.tree.command(
-    name="definir_emoji_assumir_pedido",
-    description="Define o emoji que os farms usam para assumir um pedido",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(emoji="Emoji (ex.: <a:nome:123456> ou um emoji comum)")
-async def cmd_definir_emoji_assumir(interaction: discord.Interaction, emoji: str):
-    emoji = emoji.strip()
-    parcial = discord.PartialEmoji.from_str(emoji)
-    if not emoji or (not parcial.id and len(emoji) > 8):
-        await interaction.response.send_message(
-            "❌ Emoji inválido. Envie um emoji do servidor (ex.: `<a:nome:123456>`) ou um emoji comum.",
-            ephemeral=True,
-        )
-        return
-    await _definir_config("emoji_assumir", emoji)
-    await interaction.response.send_message(
-        f"✅ Emoji de assumir pedido definido para {EMOJI_REACAO_PEDIDO}.\n"
-        "-# Vale para os próximos pedidos postados.",
-        ephemeral=True,
-    )
-
-
-@bot.tree.command(
-    name="definir_categorias",
-    description="Define as categorias contadas na demanda de tickets e nos pedidos pegos pelos farms",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(
-    categoria1="Categoria 1",
-    categoria2="Categoria 2 (opcional)",
-    categoria3="Categoria 3 (opcional)",
-    categoria4="Categoria 4 (opcional)",
-    categoria5="Categoria 5 (opcional)",
-)
-async def cmd_definir_categorias(
-    interaction: discord.Interaction,
-    categoria1: discord.CategoryChannel,
-    categoria2: discord.CategoryChannel | None = None,
-    categoria3: discord.CategoryChannel | None = None,
-    categoria4: discord.CategoryChannel | None = None,
-    categoria5: discord.CategoryChannel | None = None,
-):
-    cats = [
-        c
-        for c in (categoria1, categoria2, categoria3, categoria4, categoria5)
-        if c is not None
-    ]
-    ids = list(dict.fromkeys(c.id for c in cats))
-    await _definir_config("categorias_demanda", json.dumps(ids))
-    if interaction.guild:
-        try:
-            await atualizar_canal_voz_demanda(
-                interaction.guild, obter_total_tickets_abertos(interaction.guild)
-            )
-        except Exception:
-            pass
-    nomes = ", ".join(f"**{c.name}**" for c in cats)
-    await interaction.response.send_message(
-        f"✅ Categorias da demanda definidas: {nomes}.", ephemeral=True
-    )
-
-
-@bot.tree.command(
-    name="ver_configuracoes",
-    description="Mostra tudo que já foi configurado com os comandos /definir_*",
-)
-@app_commands.default_permissions(administrator=True)
-async def cmd_ver_configuracoes(interaction: discord.Interaction):
-    def _linha(rotulo: str, valor: int, tipo: str) -> str:
-        if not valor:
-            return f"⪩⠀﹒⠀{rotulo}: ❌ não definido"
-        prefixo = "<@&" if tipo == "cargo" else "<#"
-        return f"⪩⠀﹒⠀{rotulo}: {prefixo}{valor}>"
-
-    linhas = []
-    for chave, rotulo in CONFIG_ROTULOS.items():
-        var = CONFIG_ITENS[chave][0]
-        tipo = "cargo" if chave.startswith("cargo_") else "canal"
-        linhas.append(_linha(rotulo, globals().get(var, 0), tipo))
-    cats = (
-        ", ".join(f"<#{c}>" for c in CATEGORIAS_TICKET_DEMANDA)
-        if CATEGORIAS_TICKET_DEMANDA
-        else "❌ não definido"
-    )
-    linhas.append(f"⪩⠀﹒⠀Categorias da demanda: {cats}")
-    linhas.append(f"⪩⠀﹒⠀Emoji de assumir pedido: {EMOJI_REACAO_PEDIDO}")
-    sem_img = [r for _, (v, r) in IMAGENS_CONFIG.items() if not globals().get(v)]
-    com_img = len(IMAGENS_CONFIG) - len(sem_img)
-    linhas.append(f"⪩⠀﹒⠀Imagens definidas: {com_img}/{len(IMAGENS_CONFIG)}")
-    if sem_img:
-        linhas.append("-# Sem imagem: " + ", ".join(sem_img))
-    embed = discord.Embed(
-        title="Configurações do bot", description="\n".join(linhas)[:4096]
-    )
-    await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 # ==============================================================================
@@ -5698,7 +5496,7 @@ _boost_recente: dict[tuple[int, int], float] = {}
 
 
 async def _enviar_agradecimento_boost(member: discord.Member):
-    if not ID_CANAL_BOOST:
+    if not ID_CANAL_BOOST or CANTINHO.controla("boost"):
         return
     agora = time.time()
     chave = (member.guild.id, member.id)
@@ -5781,50 +5579,9 @@ def montar_embed_welcome(guild: discord.Guild) -> discord.Embed:
     return embed_welcome
 
 
-@bot.tree.command(
-    name="definir_boasvindas",
-    description="Define o canal e a imagem da mensagem de boas-vindas",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(
-    canal="Canal onde as boas-vindas serão enviadas",
-    imagem="Link direto da imagem (opcional). Escreva 'remover' para tirar a imagem",
-    testar="Enviar agora uma mensagem de teste no canal",
-)
-async def cmd_definir_boasvindas(
-    interaction: discord.Interaction,
-    canal: discord.TextChannel,
-    imagem: str | None = None,
-    testar: bool = False,
-):
-    await _definir_config("canal_boasvindas", canal.id)
-    texto = f"✅ **Canal de boas-vindas** definido para {canal.mention}."
-    if imagem is not None:
-        imagem = imagem.strip()
-        if imagem.lower() == "remover":
-            await _definir_config("img_boasvindas", "")
-            texto += "\n🗑️ Imagem removida."
-        elif imagem.startswith(("http://", "https://")) and len(imagem) <= 1500:
-            await _definir_config("img_boasvindas", imagem)
-            texto += "\n🖼️ Imagem definida."
-        else:
-            texto += "\n⚠️ Imagem ignorada: envie um link que comece com `https://`."
-    if testar:
-        try:
-            await canal.send(
-                content=interaction.user.mention,
-                embed=montar_embed_welcome(interaction.guild),
-                allowed_mentions=discord.AllowedMentions(users=True),
-            )
-            texto += "\n📨 Mensagem de teste enviada."
-        except (discord.Forbidden, discord.HTTPException) as e:
-            texto += f"\n⚠️ Não consegui enviar no canal: {e}"
-    await interaction.response.send_message(texto, ephemeral=True)
-
-
 @bot.listen("on_member_join")
 async def _boas_vindas_membro(member: discord.Member):
-    if member.bot:
+    if member.bot or CANTINHO.controla("entrada"):
         return
     canal = member.guild.get_channel(ID_CANAL_BOASVINDAS) if ID_CANAL_BOASVINDAS else None
     if canal is None:
@@ -6574,7 +6331,7 @@ def _emoji_eh_assumir(emoji) -> bool:
 
 
 # ==============================================================================
-# 🖼️ IMAGENS / BANNERS (/definir_imagem, /remover_imagem)
+# 🖼️ IMAGENS / BANNERS (trocadas no site)
 # ==============================================================================
 IMAGENS_CONFIG: dict[str, tuple[str, str]] = {
     "painel_ticket": ("IMAGEM_BANNER_PAINEL", "Painel de ticket"),
@@ -6593,52 +6350,86 @@ IMAGENS_CONFIG: dict[str, tuple[str, str]] = {
     "boasvindas": ("IMAGEM_BANNER_BOASVINDAS", "Boas-vindas"),
 }
 
-_OPCOES_IMAGEM = [
-    app_commands.Choice(name=rotulo, value=chave)
-    for chave, (_, rotulo) in IMAGENS_CONFIG.items()
+
+# ==============================================================================
+# 🌐 CANTINHO (configuração pelo site)
+# ==============================================================================
+CAMPOS_CANTINHO = [
+    dict(chave='cat_tickets', rotulo='Categoria dos tickets', grupo='Tickets', tipo='categoria', vars=['ID_CATEGORIA_TICKETS']),
+    dict(chave='cat_finalizados', rotulo='Categoria dos finalizados', grupo='Tickets', tipo='categoria', vars=['ID_CATEGORIA_FINALIZADOS'], ajuda='Para onde o ticket vai depois do /feedback'),
+    dict(chave='cat_demanda', rotulo='Categorias contadas na demanda', grupo='Tickets', tipo='categorias', vars=['CATEGORIAS_TICKET_DEMANDA']),
+    dict(chave='canal_demanda', rotulo='Canal de voz da demanda', grupo='Tickets', tipo='voz', vars=['ID_CANAL_VOZ_DEMANDA']),
+    dict(chave='canal_pedidos', rotulo='Canal de pedidos dos farms', grupo='Pedidos e farms', tipo='canal', vars=['ID_CANAL_PEDIDOS']),
+    dict(chave='cargo_script', rotulo='Cargo Script', grupo='Pedidos e farms', tipo='cargo', vars=['ID_CARGO_EQUIPE_SCRIPT']),
+    dict(chave='cargo_manual', rotulo='Cargo Manual', grupo='Pedidos e farms', tipo='cargo', vars=['ID_CARGO_EQUIPE_MANUAL']),
+    dict(chave='cargo_farm', rotulo='Cargo Farm', grupo='Pedidos e farms', tipo='cargo', vars=['ID_CARGO_FARM', 'IDS_CARGOS_FARMS']),
+    dict(chave='emoji_assumir', rotulo='Emoji de assumir pedido', grupo='Pedidos e farms', tipo='emoji', vars=['EMOJI_REACAO_PEDIDO', 'ID_EMOJI_REACAO_PEDIDO']),
+    dict(chave='forum_farms', rotulo='Fórum dos tópicos de farm', grupo='Pedidos e farms', tipo='forum', vars=['ID_FORUM_PEDIDOS_FINALIZADOS']),
+    dict(chave='canal_feedback', rotulo='Canal de feedback', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_FEEDBACK'], ajuda='O /feedback manda o cliente para cá'),
+    dict(chave='canal_5estrelas', rotulo='Canal das avaliações 5 estrelas', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_FEEDBACK_5_ESTRELAS']),
+    dict(chave='canal_entregas', rotulo='Canal de entregas', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_ENTREGAS']),
+    dict(chave='cargo_owner', rotulo='Cargo da dona', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_OWNER']),
+    dict(chave='cargo_adm', rotulo='Cargo de administração', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_ADM'], ajuda='Entra nos tickets e é marcado quando um abre'),
+    dict(chave='cargos_equipe', rotulo='Cargos que podem usar os comandos', grupo='Equipe e clientes', tipo='cargos', vars=['IDS_CARGOS_EQUIPE']),
+    dict(chave='cargo_cliente', rotulo='Cargo Cliente', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_CLIENTE'], ajuda='Dado quando o Pix é confirmado'),
+    dict(chave='cargo_fidelidade', rotulo='Cargo de fidelidade', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_FIDELIDADE']),
+    dict(chave='cargo_login', rotulo='Cargo de quem preencheu o login', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_LOGIN_PREENCHIDO']),
+    dict(chave='canal_logs', rotulo='Canal de logs', grupo='Servidor', tipo='canal', vars=['ID_CANAL_LOGS'], ajuda='Transcripts, convites e troca de foto'),
+    dict(chave='canal_contador', rotulo='Canal do contador de membros', grupo='Servidor', tipo='voz', vars=['CANAL_CONTADOR_ID']),
+    dict(chave='canal_regras', rotulo='Canal de regras', grupo='Servidor', tipo='canal', vars=['ID_CANAL_REGRAS_SERVIDOR']),
+    dict(chave='canal_parceria', rotulo='Canal de parcerias', grupo='Parcerias', tipo='canal', vars=['ID_CANAL_PARCERIAS']),
+    dict(chave='cargo_promotor', rotulo='Cargo de promotor', grupo='Parcerias', tipo='cargo', vars=['ID_CARGO_PROMOTOR']),
+    dict(chave='cargo_parceiro', rotulo='Cargo de parceiro', grupo='Parcerias', tipo='cargo', vars=['ID_CARGO_PARCEIRO']),
+    dict(chave='cargo_ping_parceria', rotulo='Cargo marcado na parceria', grupo='Parcerias', tipo='cargo', vars=['ID_CARGO_PING_PARCERIA']),
+    dict(chave='canal_cores', rotulo='Canal de cores', grupo='Servidor', tipo='canal', vars=['ID_CANAL_CORES']),
+    dict(chave='canal_servicos', rotulo='Canal de serviços', grupo='Servidor', tipo='canal', vars=['ID_CANAL_SERVICOS']),
+    dict(chave='img_painel', rotulo='Painel de ticket', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_PAINEL']),
+    dict(chave='img_suporte', rotulo='Painel de suporte', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_SUPORTE']),
+    dict(chave='img_pedido_script', rotulo='Pedido script', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_PEDIDO_SCRIPT']),
+    dict(chave='img_pedido_manual', rotulo='Pedido manual', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_PEDIDO_MANUAL']),
+    dict(chave='img_login', rotulo='Ficha de login', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_LOGIN']),
+    dict(chave='img_exploracao', rotulo='/exploracao', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_EXPLORACAO']),
+    dict(chave='img_regras', rotulo='/farm', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_REGRAS']),
+    dict(chave='img_padrao', rotulo='/diferenca', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_PADRAO']),
+    dict(chave='img_pagamento', rotulo='Pagamento confirmado', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_PAGAMENTO']),
+    dict(chave='img_feedback', rotulo='Pedido finalizado', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_FEEDBACK']),
+    dict(chave='img_feedback_galeria', rotulo='Banner do canal de feedback', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_FEEDBACK_GALERIA']),
+    dict(chave='img_regras_servidor', rotulo='Regras do servidor', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_REGRAS_SERVIDOR']),
+    dict(chave='img_parceria', rotulo='Parcerias', grupo='Imagens', tipo='imagem', vars=['IMAGEM_BANNER_PARCERIA']),
 ]
 
 
-@bot.tree.command(
-    name="definir_imagem",
-    description="Define o banner/imagem de uma mensagem do bot (use um link permanente)",
-)
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(
-    onde="Em qual mensagem a imagem aparece",
-    link="Link direto da imagem (https://...png/.jpg/.gif)",
-)
-@app_commands.choices(onde=_OPCOES_IMAGEM)
-async def cmd_definir_imagem(
-    interaction: discord.Interaction, onde: app_commands.Choice[str], link: str
-):
-    link = link.strip()
-    if not link.startswith(("http://", "https://")) or len(link) > 1500:
-        await interaction.response.send_message(
-            "❌ Envie um link direto que comece com `https://`.", ephemeral=True
-        )
-        return
-    await _definir_config(f"img_{onde.value}", link)
-    embed = discord.Embed(description=f"✅ Imagem de **{onde.name}** definida.")
-    embed.set_image(url=link)
+async def _cantinho_abrir_ticket(interaction: discord.Interaction):
+    """Botão "abrir ticket" dos modelos do site."""
+    v = discord.ui.View(timeout=600)
+    v.add_item(SeletorJogoSelect())
+    await interaction.response.send_message("✿ Escolha o jogo do seu pedido.", view=v, ephemeral=True)
+
+
+async def _cantinho_abrir_suporte(interaction: discord.Interaction):
     await interaction.response.send_message(
-        embed=embed, ephemeral=True
+        "✿ Escolha o motivo e aperte **Enviar**.", view=FormularioSuporteSelectView(), ephemeral=True
     )
 
 
-@bot.tree.command(
-    name="remover_imagem", description="Remove o banner/imagem de uma mensagem do bot"
+def _padroes_cantinho(guild: discord.Guild) -> dict:
+    """Mensagens que o bot já usa, para servirem de ponto de partida no site."""
+    return {
+        "entrada": embed_para_msg(montar_embed_welcome(guild), "{user}"),
+        "boost": embed_para_msg(montar_embed_boost(), "{user}"),
+        "canal_entrada": str(ID_CANAL_BOASVINDAS or ""), "canal_boost": str(ID_CANAL_BOOST or ""),
+        "modelos": [
+            {"nome": "Painel de suporte", "msg": embed_para_msg(montar_embed_painel_suporte(), "", [
+                {"rotulo": "Abrir suporte", "emoji": "", "acao": "suporte", "estilo": "cinza"}])},
+            {"nome": "Vantagens do boost", "msg": embed_para_msg(montar_embed_seja_boost())},
+        ],
+    }
+
+
+CANTINHO = Cantinho(
+    bot, globals(), CAMPOS_CANTINHO, padroes=_padroes_cantinho, guild_padrao="",
+    abrir_ticket=_cantinho_abrir_ticket, abrir_suporte=_cantinho_abrir_suporte,
 )
-@app_commands.default_permissions(administrator=True)
-@app_commands.describe(onde="De qual mensagem remover a imagem")
-@app_commands.choices(onde=_OPCOES_IMAGEM)
-async def cmd_remover_imagem(
-    interaction: discord.Interaction, onde: app_commands.Choice[str]
-):
-    await _definir_config(f"img_{onde.value}", "")
-    await interaction.response.send_message(
-        f"🗑️ Imagem de **{onde.name}** removida.", ephemeral=True
-    )
 
 
 # ==============================================================================

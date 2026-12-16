@@ -1,0 +1,949 @@
+"""
+Cantinho: liga o bot ao site da DS (o mesmo arquivo vai nos 3 bots).
+
+O que ele faz no bot:
+  - recebe do site o servidor, canais, cargos, imagens e textos (no lugar dos /definir_*)
+  - entrada e saída, boost, cargo automático, troca de foto (antes e depois)
+  - comandos personalizados e modelos (embed ou container, botões dentro ou fora)
+  - manda os transcripts para o cantinho certo
+  - sorteios montados pelo site (só nos bots com sorteio=True)
+
+Você não precisa editar este arquivo. Tudo é configurado pelo site.
+"""
+import asyncio
+import gzip
+import hashlib
+import io
+import json
+import os
+import random
+import re
+import sqlite3
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import aiohttp
+import discord
+from discord import app_commands, ui
+
+if not hasattr(ui, "LayoutView"):
+    raise RuntimeError("Atualize o discord.py da hospedagem: coloque discord.py>=2.6 no requirements.txt")
+
+PASTA = Path(__file__).resolve().parent
+ARQ_CACHE = PASTA / "cantinho_cache.json"
+ARQ_BOTOES = PASTA / "cantinho_botoes.db"
+
+ESTILOS = {
+    "cinza": discord.ButtonStyle.secondary,
+    "azul": discord.ButtonStyle.primary,
+    "verde": discord.ButtonStyle.success,
+    "vermelho": discord.ButtonStyle.danger,
+}
+
+
+# ------------------------------------------------------------------ utilidades
+def _int(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _url(v) -> str:
+    v = str(v or "").strip()
+    return v if v.startswith(("http://", "https://")) else ""
+
+
+def _cor(v) -> int:
+    t = str(v or "").strip().lstrip("#")
+    return int(t, 16) if re.fullmatch(r"[0-9a-fA-F]{6}", t) else 0xDF44F8
+
+
+def _emoji(v):
+    v = str(v or "").strip()
+    return discord.PartialEmoji.from_str(v) if v else None
+
+
+def contexto(guild=None, membro=None, alvo=None) -> dict:
+    """Valores das variáveis {user}, {nome}, {servidor}..."""
+    limpo = lambda s: discord.utils.escape_mentions(discord.utils.escape_markdown(str(s)))
+    c = {
+        "servidor": guild.name if guild else "",
+        "membros": str(guild.member_count or 0) if guild else "",
+        "boosts": str(guild.premium_subscription_count or 0) if guild else "",
+    }
+    if membro:
+        c.update(user=membro.mention, nome=limpo(membro.display_name), id=str(membro.id),
+                 avatar=membro.display_avatar.url)
+    if alvo:
+        c.update(alvo=alvo.mention, alvo_nome=limpo(alvo.display_name))
+    return c
+
+
+def preencher(texto, ctx: dict) -> str:
+    return re.sub(r"\{(\w+)\}", lambda m: ctx.get(m.group(1), m.group(0)), str(texto or ""))
+
+
+def mencoes(msg: dict, everyone: bool = False) -> discord.AllowedMentions:
+    """Só marca os cargos que estão escritos na mensagem (nome de membro não consegue marcar ninguém)."""
+    bruto = json.dumps(msg, ensure_ascii=False)
+    cargos = [discord.Object(int(i)) for i in set(re.findall(r"<@&(\d{15,21})>", bruto))][:50]
+    return discord.AllowedMentions(
+        users=True, roles=cargos, everyone=everyone and bool(re.search(r"@(everyone|here)", bruto)))
+
+
+def embed_para_msg(e: discord.Embed, conteudo: str = "", botoes=None) -> dict:
+    """Transforma um embed do bot no formato do editor do site."""
+    return {
+        "modo": "embed", "conteudo": conteudo, "botoes": botoes or [],
+        "embed": {
+            "cor": f"#{(e.color.value if e.color else 0xDF44F8):06x}", "titulo": e.title or "",
+            "descricao": e.description or "", "imagem": e.image.url or "", "thumb": e.thumbnail.url or "",
+            "rodape": e.footer.text or "", "autor": e.author.name or "", "campos": [],
+        },
+    }
+
+
+# --------------------------------------------------------------------- botões
+def _db():
+    c = sqlite3.connect(ARQ_BOTOES)
+    c.execute("CREATE TABLE IF NOT EXISTS botoes (id TEXT PRIMARY KEY, dados TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS sorteios (id TEXT PRIMARY KEY, dados TEXT NOT NULL, msg_id INTEGER, "
+              "termina INTEGER NOT NULL, status TEXT NOT NULL, ganhadores TEXT NOT NULL DEFAULT '[]')")
+    c.execute("CREATE TABLE IF NOT EXISTS sorteio_gente (sid TEXT, uid INTEGER, PRIMARY KEY (sid, uid))")
+    c.execute("CREATE TABLE IF NOT EXISTS sorteio_msgs (sid TEXT, uid INTEGER, n INTEGER NOT NULL, PRIMARY KEY (sid, uid))")
+    return c
+
+
+def _fazer_botao(b: dict, ctx: dict):
+    rotulo = preencher(b.get("rotulo"), ctx)[:80] or None
+    emoji = _emoji(b.get("emoji"))
+    if not rotulo and not emoji:
+        rotulo = "Abrir"
+    if b.get("acao", "link") == "link":
+        url = _url(preencher(b.get("url"), ctx))
+        if not url:
+            raise ValueError(f"O botão “{rotulo or 'sem nome'}” está sem link.")
+        return ui.Button(label=rotulo, emoji=emoji, url=url)
+    # a ação fica guardada no bot para o botão funcionar mesmo depois de reiniciar
+    dados = json.dumps(b, ensure_ascii=False, sort_keys=True)
+    bid = hashlib.sha256(dados.encode()).hexdigest()[:20]
+    with _db() as c:
+        c.execute("INSERT OR IGNORE INTO botoes VALUES (?, ?)", (bid, dados))
+    return ui.Button(label=rotulo, emoji=emoji, custom_id=f"cantinho:{bid}",
+                     style=ESTILOS.get(b.get("estilo"), discord.ButtonStyle.secondary))
+
+
+def _linhas(botoes):
+    for i in range(0, len(botoes), 5):
+        yield ui.ActionRow(*botoes[i:i + 5])
+
+
+def montar(msg: dict, ctx: dict) -> dict:
+    """Devolve os argumentos do send() para um modelo em embed ou container."""
+    botoes = (msg.get("botoes") or [])[:25]
+    if msg.get("modo") == "texto":
+        texto = preencher(msg.get("conteudo"), ctx).strip()[:2000]
+        if not texto:
+            raise ValueError("A mensagem está vazia.")
+        saida = {"content": texto}
+    elif msg.get("modo") == "container":
+        return {"view": _montar_container(msg, botoes, ctx)}
+    else:
+        saida = _montar_embed(msg, ctx)
+    if botoes:
+        v = ui.View(timeout=None)
+        for b in botoes:
+            v.add_item(_fazer_botao(b, ctx))
+        saida["view"] = v
+    return saida
+
+
+def _montar_embed(msg: dict, ctx: dict) -> dict:
+    e = msg.get("embed") or {}
+    p = lambda k, n: preencher(e.get(k), ctx)[:n]
+    emb = discord.Embed(title=p("titulo", 256) or None, description=p("descricao", 4096) or None,
+                        url=_url(p("link", 500)) or None, color=_cor(e.get("cor")))
+    if p("autor", 256):
+        emb.set_author(name=p("autor", 256), icon_url=_url(p("autorIcone", 900)) or None)
+    if _url(p("imagem", 900)):
+        emb.set_image(url=_url(p("imagem", 900)))
+    if _url(p("thumb", 900)):
+        emb.set_thumbnail(url=_url(p("thumb", 900)))
+    if p("rodape", 2048):
+        emb.set_footer(text=p("rodape", 2048))
+    for c in (e.get("campos") or [])[:25]:
+        emb.add_field(name=preencher(c.get("n"), ctx)[:256] or "​",
+                      value=preencher(c.get("v"), ctx)[:1024] or "​", inline=bool(c.get("inline")))
+    saida = {}
+    if len(emb) or emb.image.url or emb.thumbnail.url:
+        saida["embed"] = emb
+    texto = preencher(msg.get("conteudo"), ctx).strip()[:2000]
+    if texto:
+        saida["content"] = texto
+    if not saida:
+        raise ValueError("A mensagem está vazia.")
+    return saida
+
+
+def _montar_container(msg: dict, botoes: list, ctx: dict) -> ui.LayoutView:
+    c = msg.get("container") or {}
+    itens = []
+    for b in c.get("blocos") or []:
+        t = b.get("t")
+        texto = preencher(b.get("v"), ctx).strip()
+        if t == "texto" and texto:
+            itens.append(ui.TextDisplay(texto))
+        elif t == "separador":
+            itens.append(ui.Separator(
+                visible=b.get("linha") is not False,
+                spacing=discord.SeparatorSpacing.large if b.get("grande") else discord.SeparatorSpacing.small))
+        elif t == "imagens":
+            urls = [u for u in (_url(preencher(x, ctx)) for x in b.get("urls") or []) if u][:10]
+            if urls:
+                itens.append(ui.MediaGallery(*[discord.MediaGalleryItem(u) for u in urls]))
+        elif t == "secao" and texto:
+            thumb = _url(preencher(b.get("thumb"), ctx))
+            itens.append(ui.Section(ui.TextDisplay(texto), accessory=ui.Thumbnail(thumb))
+                         if thumb else ui.TextDisplay(texto))
+    dentro = [_fazer_botao(b, ctx) for b in botoes if b.get("lugar") != "fora"]
+    fora = [_fazer_botao(b, ctx) for b in botoes if b.get("lugar") == "fora"]
+    itens += list(_linhas(dentro))
+    v = ui.LayoutView(timeout=None)
+    texto = preencher(msg.get("conteudo"), ctx).strip()
+    if texto:
+        v.add_item(ui.TextDisplay(texto))
+    if itens:
+        v.add_item(ui.Container(*itens, accent_color=_cor(c.get("cor"))))
+    for linha in _linhas(fora):
+        v.add_item(linha)
+    if not v.children:
+        raise ValueError("O container está vazio.")
+    return v
+
+
+def erro_legivel(e: Exception) -> str:
+    if isinstance(e, discord.Forbidden):
+        return "O bot não tem permissão para isso nesse canal ou cargo."
+    if isinstance(e, discord.HTTPException):
+        return f"O Discord recusou: {str(e.text)[:300]}"
+    return str(e)[:300] or type(e).__name__
+
+
+# ----------------------------------------------------------------- transportes
+class SiteRemoto:
+    """Bot em outra hospedagem: conversa com o site usando a chave dele."""
+
+    def __init__(self, conexao: str):
+        base, bot_id, chave = conexao.strip().strip('"').split("#")
+        self.base = base.rstrip("/")
+        self.cab = {"Authorization": f"Bearer {bot_id}.{chave}"}
+        self.sessao = None
+
+    async def _post(self, caminho, espera=60, **kw):
+        if self.sessao is None or self.sessao.closed:
+            self.sessao = aiohttp.ClientSession(headers=self.cab)
+        async with self.sessao.post(self.base + "/cantinhos/bot/" + caminho, allow_redirects=False,
+                                    timeout=aiohttp.ClientTimeout(total=espera), **kw) as r:
+            if r.status == 401:
+                raise RuntimeError("chave recusada. Gere outra no cantinho, em Conexão, e troque a variável CANTINHO")
+            if r.status != 200:
+                raise RuntimeError(f"o site respondeu {r.status}")
+            return await r.json()
+
+    async def sync(self, dados):
+        return await self._post("sync", json=dados)
+
+    async def transcript(self, meta, conteudo: bytes):
+        return await self._post(
+            "transcript?meta=" + quote(json.dumps(meta)), espera=120,
+            data=await asyncio.to_thread(gzip.compress, conteudo, 6),
+            headers={"Content-Type": "application/octet-stream"})
+
+
+# ------------------------------------------------------------------- principal
+class Cantinho:
+    """
+    campos: lista de dicts {chave, rotulo, grupo, tipo, vars, ajuda?}
+      tipo: canal, voz, categoria, forum, cargo (um) | categorias, cargos (vários) | imagem, texto, emoji
+      vars: nomes das variáveis do bot que recebem o valor
+    """
+
+    def __init__(self, bot, g: dict, campos: list, *, padroes=None, guild_padrao="",
+                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False):
+        self.bot, self.g, self.campos = bot, g, campos
+        self.padroes_fn = padroes or (lambda guild: {})
+        self.guild_padrao = guild_padrao
+        self.abrir_ticket, self.abrir_suporte = abrir_ticket, abrir_suporte
+        self.transporte = transporte
+        self.sorteio = sorteio
+        self._sujos: set[str] = set()  # sorteios com o contador do botão para atualizar
+        self.cfg: dict = {}
+        self.versao = -1
+        self.avisos: dict[str, str] = {}
+        self._meus: dict[int, list[str]] = {}
+        self._assin_cmds = None
+        self._boost_visto: dict[int, float] = {}
+        self._tarefa = None
+        self._resultados: list[dict] = []
+        try:
+            salvo = json.loads(ARQ_CACHE.read_text("utf-8"))
+            self.cfg, self.versao = salvo["cfg"], salvo["versao"]
+        except (OSError, ValueError, KeyError):
+            pass
+        self.aplicar()
+
+    # ---- começo
+    def iniciar(self):
+        """Chame no setup_hook, depois de definir bot.tree.interaction_check."""
+        if self.transporte is None:
+            con = os.getenv("CANTINHO", "")
+            if con.count("#") == 2:
+                self.transporte = SiteRemoto(con)
+            else:
+                print("[Cantinho] Falta a variável CANTINHO. Pegue no site, em Conexão. "
+                      "Até lá o bot usa a última configuração salva.")
+        antes = self.bot.tree.interaction_check
+
+        async def checar(interaction: discord.Interaction) -> bool:
+            if interaction.command and interaction.command.extras.get("cantinho"):
+                return True  # a permissão do comando personalizado é conferida nele mesmo
+            return await antes(interaction)
+
+        self.bot.tree.interaction_check = checar
+        for nome, fn in (
+            ("on_interaction", self._ao_clicar), ("on_message", self._ao_mensagem),
+            ("on_member_join", self._ao_entrar), ("on_member_remove", self._ao_sair),
+            ("on_member_update", self._ao_mudar_membro), ("on_user_update", self._ao_mudar_usuario),
+        ):
+            self.bot.add_listener(fn, nome)
+        self._tarefa = asyncio.create_task(self._laco())
+        if self.sorteio:
+            self._tarefa2 = asyncio.create_task(self._laco_sorteios())
+
+    # ---- configuração
+    def secao(self, nome) -> dict:
+        v = self.cfg.get(nome)
+        return v if isinstance(v, dict) else {}
+
+    def controla(self, nome) -> bool:
+        """True quando a entrada/boost já foi salva no site (aí a mensagem antiga do código não sai)."""
+        return bool(self.secao(nome))
+
+    def guild_id(self) -> int:
+        return _int(self.cfg.get("guild")) or _int(self.guild_padrao)
+
+    def guild(self):
+        g = self.bot.get_guild(self.guild_id()) if self.guild_id() else None
+        return g or (self.bot.guilds[0] if self.bot.guilds and not self.guild_id() else None)
+
+    def aplicar(self):
+        valores = self.secao("campos")
+        for c in self.campos:
+            if c["chave"] not in valores:
+                continue
+            v = valores[c["chave"]]
+            if c["tipo"] == "emoji":
+                e = _emoji(v)
+                if e:
+                    self.g[c["vars"][0]] = str(e)
+                    for nome in c["vars"][1:]:
+                        self.g[nome] = e.id or 0
+                continue
+            for nome in c["vars"]:
+                atual = self.g.get(nome)
+                if c["tipo"] in ("imagem", "texto"):
+                    self.g[nome] = str(v or "").strip()
+                    continue
+                ids = [_int(x) for x in (v if isinstance(v, list) else [v]) if _int(x)]
+                if isinstance(atual, (set, frozenset)):
+                    self.g[nome] = set(ids)
+                elif isinstance(atual, (tuple, list)):
+                    self.g[nome] = type(atual)(ids)
+                else:
+                    self.g[nome] = ids[0] if ids else 0
+
+    def _valor_atual(self, c):
+        v = self.g.get(c["vars"][0])
+        if c["tipo"] in ("imagem", "texto", "emoji"):
+            return str(v or "")
+        if isinstance(v, (set, frozenset, tuple, list)):
+            v = [str(x) for x in v if x]
+            return v if c["tipo"] in ("categorias", "cargos") else (v[0] if v else "")
+        v = str(v) if v else ""
+        return ([v] if v else []) if c["tipo"] in ("categorias", "cargos") else v
+
+    def _info(self) -> dict:
+        b, g = self.bot, self.guild()
+        info = {
+            "bot": {"nome": b.user.name, "av": b.user.display_avatar.url, "id": str(b.user.id)},
+            "guilds": [{"id": str(x.id), "nome": x.name} for x in b.guilds][:50],
+            "tem_sorteio": self.sorteio, "sorteios": self._lista_sorteios() if self.sorteio else [],
+            "guild": None, "avisos": list(self.avisos.values()),
+            "nativos": sorted(c.name for c in b.tree.get_commands()),
+            "campos": [{k: c.get(k) for k in ("chave", "rotulo", "grupo", "tipo", "ajuda")}
+                       | {"valor": self._valor_atual(c)} for c in self.campos],
+        }
+        if g:
+            tipos = {"text": "texto", "news": "texto", "voice": "voz", "category": "categoria", "forum": "forum"}
+            topo = g.me.top_role if g.me else None
+            info["guild"] = {
+                "id": str(g.id), "nome": g.name, "icone": g.icon.url if g.icon else "", "membros": g.member_count,
+                "canais": [{"id": str(c.id), "nome": c.name, "tipo": tipos[str(c.type)],
+                            "cat": c.category.name if getattr(c, "category", None) else ""}
+                           for cat, filhos in g.by_category() for c in ([cat] if cat else []) + filhos
+                           if str(c.type) in tipos],
+                "cargos": [{"id": str(r.id), "nome": r.name, "cor": str(r.color),
+                            "ok": bool(topo and r < topo and not r.managed and not r.permissions.administrator)}
+                           for r in reversed(g.roles) if not r.is_default()],
+                "emojis": [str(e) for e in g.emojis][:250],
+            }
+            try:
+                info["padroes"] = self.padroes_fn(g)
+            except Exception as e:
+                print(f"[Cantinho] Modelos do bot: {e}")
+        return info
+
+    # ---- conversa com o site
+    async def _laco(self):
+        await self.bot.wait_until_ready()
+        await self._atualizar_comandos()
+        falhas = 0
+        while not self.bot.is_closed():
+            if self.transporte is None:
+                return
+            enviados = list(self._resultados)
+            try:
+                info = self._info()
+                marca = hashlib.sha1(json.dumps(info, sort_keys=True).encode()).hexdigest()
+                pedido = {"versao": self.versao, "marca": marca, "resultados": enviados}
+                r = await self.transporte.sync(pedido)
+                if r.get("precisa_info"):
+                    r = await self.transporte.sync(pedido | {"info": info})
+                self._resultados = self._resultados[len(enviados):]
+                if falhas or self.versao == -1:
+                    print("[Cantinho] Conectado ao site.")
+                falhas = 0
+                if "cfg" in r:
+                    self.cfg, self.versao = r["cfg"], r["versao"]
+                    ARQ_CACHE.write_text(json.dumps({"cfg": self.cfg, "versao": self.versao}, ensure_ascii=False),
+                                         "utf-8")
+                    self.aplicar()
+                    await self._atualizar_comandos()
+                for a in r.get("acoes") or []:
+                    self._resultados.append(await self._executar_pedido(a))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                falhas += 1
+                if falhas in (1, 10) or falhas % 100 == 0:
+                    print(f"[Cantinho] Sem contato com o site: {erro_legivel(e)}")
+                await asyncio.sleep(min(60, 3 * falhas))
+
+    async def _executar_pedido(self, a: dict) -> dict:
+        try:
+            g = self.guild()
+            if not g:
+                raise ValueError("O bot não está no servidor escolhido.")
+            if str(a.get("tipo", "")).startswith("sorteio_"):
+                return {"id": a["id"], "ok": True, "link": await self._pedido_sorteio(g, a)}
+            canal = g.get_channel(_int(a.get("canal")))
+            if not isinstance(canal, (discord.TextChannel, discord.VoiceChannel)):
+                raise ValueError("Canal não encontrado.")
+            quem = g.get_member(_int(a.get("por"))) or g.me
+            m = await canal.send(**montar(a["msg"], contexto(g, quem)),
+                                 allowed_mentions=mencoes(a["msg"], everyone=a.get("tipo") == "enviar"))
+            return {"id": a["id"], "ok": True, "link": m.jump_url}
+        except Exception as e:
+            return {"id": a["id"], "ok": False, "erro": erro_legivel(e)}
+
+    async def salvar_transcript(self, canal, cliente_id, fechado_por, conteudo: bytes):
+        """Guarda o transcript no cantinho deste bot e devolve o link (ou None)."""
+        if self.transporte is None:
+            return None
+        nome_cli = ""
+        if cliente_id:
+            m = canal.guild.get_member(cliente_id)
+            nome_cli = m.display_name if m else ""
+        try:
+            r = await self.transporte.transcript(
+                {"canal": canal.name, "cliente": str(cliente_id or ""), "cliente_nome": nome_cli,
+                 "por": fechado_por.display_name}, conteudo)
+            return r.get("link")
+        except Exception as e:
+            print(f"[Cantinho] Não consegui guardar o transcript no site: {erro_legivel(e)}")
+            return None
+
+    # ---- mensagens automáticas
+    async def _mandar(self, secao: str, guild, membro):
+        s = self.secao(secao)
+        canal = guild.get_channel(_int(s.get("canal")))
+        if not s.get("ativo") or not canal:
+            return
+        try:
+            await canal.send(**montar(s.get("msg") or {}, contexto(guild, membro)),
+                             allowed_mentions=mencoes(s.get("msg") or {}))
+        except Exception as e:
+            print(f"[Cantinho] Mensagem de {secao}: {erro_legivel(e)}")
+
+    def _daqui(self, guild) -> bool:
+        g = self.guild()
+        return bool(guild and g and guild.id == g.id)
+
+    async def _ao_entrar(self, m: discord.Member):
+        if not self._daqui(m.guild):
+            return
+        if m.bot or not m.pending:
+            await self._cargo_automatico(m)
+        if not m.bot:
+            await self._mandar("entrada", m.guild, m)
+
+    async def _ao_sair(self, m: discord.Member):
+        if self._daqui(m.guild) and not m.bot:
+            await self._mandar("saida", m.guild, m)
+
+    async def _cargo_automatico(self, m: discord.Member):
+        mod = self.secao("moderacao")
+        ids = mod.get("cargos_bot" if m.bot else "cargos_membro") or []
+        cargos = [r for r in (m.guild.get_role(_int(i)) for i in ids) if r and r not in m.roles]
+        if not cargos:
+            return
+        try:
+            await m.add_roles(*cargos, reason="Cantinho: cargo automático")
+            self.avisos.pop("autocargo", None)
+        except discord.HTTPException as e:
+            self.avisos["autocargo"] = ("Não consegui dar o cargo automático. Coloque o cargo do bot acima dele "
+                                        "e confira a permissão Gerenciar Cargos.")
+            print(f"[Cantinho] Cargo automático: {erro_legivel(e)}")
+
+    async def _ao_mudar_membro(self, antes: discord.Member, depois: discord.Member):
+        if not self._daqui(depois.guild):
+            return
+        if antes.pending and not depois.pending:
+            await self._cargo_automatico(depois)  # aceitou as regras do servidor
+        if antes.premium_since is None and depois.premium_since is not None:
+            await self._boost(depois)
+        if antes.guild_avatar != depois.guild_avatar:
+            await self._foto(depois, antes.guild_avatar or depois.avatar, depois.guild_avatar or depois.avatar)
+
+    async def _boost(self, m: discord.Member):
+        agora = time.time()
+        if agora - self._boost_visto.get(m.id, 0) < 60:
+            return  # o Discord avisa duas vezes do mesmo boost
+        self._boost_visto[m.id] = agora
+        await self._mandar("boost", m.guild, m)
+
+    async def _ao_mudar_usuario(self, antes: discord.User, depois: discord.User):
+        g = self.guild()
+        m = g.get_member(depois.id) if g else None
+        if m and antes.avatar != depois.avatar:
+            await self._foto(m, antes.avatar, depois.avatar)
+
+    async def _foto(self, m: discord.Member, velha, nova):
+        mod = self.secao("moderacao")
+        if not mod.get("foto", True) or m.bot:
+            return
+        canal = m.guild.get_channel(_int(mod.get("canal_foto")) or _int(self.g.get("ID_CANAL_LOGS")))
+        if not isinstance(canal, discord.TextChannel):
+            return
+        arquivos, linhas = [], []
+        for nome, foto in (("antes", velha), ("depois", nova)):
+            if foto is None:
+                linhas.append(f"**{nome.capitalize()}:** sem foto")
+                continue
+            try:
+                # baixa a imagem porque o link da foto antiga para de funcionar
+                ext = "gif" if foto.is_animated() else "png"
+                dados = await foto.replace(size=512, format=ext).read()
+                arquivos.append(discord.File(io.BytesIO(dados), f"{nome}.{ext}"))
+                linhas.append(f"**{nome.capitalize()}:** {'à esquerda' if nome == 'antes' else 'à direita'}")
+            except (discord.HTTPException, ValueError):
+                linhas.append(f"**{nome.capitalize()}:** não consegui baixar a foto")
+        cor = _cor(mod.get("cor_foto") or self.g.get("COR_CANTINHO"))
+        # dois embeds com o mesmo link viram uma galeria lado a lado
+        embeds = [discord.Embed(color=cor, url="https://discord.com").set_image(url=f"attachment://{a.filename}")
+                  for a in arquivos] or [discord.Embed(color=cor)]
+        embeds[0].title = "Trocou de foto"
+        embeds[0].description = f"{m.mention} (`{m.id}`)\n" + "\n".join(linhas)
+        try:
+            await canal.send(embeds=embeds, files=arquivos, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as e:
+            print(f"[Cantinho] Log de foto: {erro_legivel(e)}")
+
+    # ---- comandos personalizados
+    def _modelo(self, mid):
+        return next((x for x in self.cfg.get("modelos") or [] if x.get("id") == mid), None)
+
+    def _eh_equipe(self, m) -> bool:
+        if not isinstance(m, discord.Member):
+            return False
+        ids = set(self.g.get("IDS_CARGOS_EQUIPE") or ())
+        return (m.id in (self.g.get("IDS_USUARIOS_TOTAL") or ()) or m.guild_permissions.administrator
+                or any(r.id in ids for r in m.roles))
+
+    def _pode(self, c: dict, m) -> bool:
+        quem = c.get("quem") or "equipe"
+        if quem == "todos" or self._eh_equipe(m):
+            return True
+        return quem == "cargos" and any(str(r.id) in (c.get("cargos") or []) for r in m.roles)
+
+    @staticmethod
+    def _usa_alvo(c) -> bool:
+        return any(a.get("em") == "alvo" for a in c.get("acoes") or []) or "{alvo" in json.dumps(c)
+
+    async def _atualizar_comandos(self):
+        g = self.guild()
+        cmds = [c for c in self.cfg.get("comandos") or [] if c.get("tipo", "barra") == "barra" and c.get("ativo", True)]
+        assin = json.dumps([g.id if g else 0, [[c["nome"], c.get("descricao"), self._usa_alvo(c)] for c in cmds]])
+        if assin == self._assin_cmds:
+            return
+        tree, mexer = self.bot.tree, set()
+        for gid, nomes in self._meus.items():
+            for n in nomes:
+                tree.remove_command(n, guild=discord.Object(gid))
+            mexer.add(gid)
+        self._meus = {}
+        if g:
+            mexer.add(g.id)
+            nativos = {c.name for c in tree.get_commands()}
+            for c in cmds:
+                if c["nome"] in nativos:
+                    continue
+                tree.add_command(self._comando(c), guild=g, override=True)
+                self._meus.setdefault(g.id, []).append(c["nome"])
+        try:
+            for gid in mexer:
+                await tree.sync(guild=discord.Object(gid))
+            self._assin_cmds = assin
+            self.avisos.pop("comandos", None)
+        except discord.HTTPException as e:
+            self.avisos["comandos"] = f"Não consegui registrar os comandos com barra: {erro_legivel(e)}"
+            print(f"[Cantinho] {self.avisos['comandos']}")
+
+    def _comando(self, c: dict) -> app_commands.Command:
+        cid = c["id"]
+        if self._usa_alvo(c):
+            async def rodar(interaction: discord.Interaction, membro: discord.Member):
+                await self._por_barra(interaction, cid, membro)
+            app_commands.describe(membro="Membro que recebe a ação")(rodar)
+        else:
+            async def rodar(interaction: discord.Interaction):
+                await self._por_barra(interaction, cid, None)
+        return app_commands.Command(name=c["nome"], description=(c.get("descricao") or "Comando do servidor")[:100],
+                                    callback=rodar, extras={"cantinho": True})
+
+    async def _por_barra(self, it: discord.Interaction, cid: str, alvo):
+        c = next((x for x in self.cfg.get("comandos") or [] if x.get("id") == cid), None)
+        if not c or not c.get("ativo", True) or not it.guild:
+            await it.response.send_message("❌ Este comando não existe mais.", ephemeral=True)
+            return
+        if not self._pode(c, it.user):
+            await it.response.send_message("❌ Você não pode usar este comando.", ephemeral=True)
+            return
+        publico = any(a.get("tipo") == "mensagem" and a.get("onde", "aqui") == "aqui" for a in c.get("acoes") or [])
+        await it.response.defer(ephemeral=not publico)
+
+        async def responder(kw, privado):
+            await it.followup.send(**kw, ephemeral=privado)
+
+        falou, erros = await self._rodar(c, it.guild, it.user, alvo, responder)
+        if erros:
+            await it.followup.send("⚠️ " + "\n⚠️ ".join(erros)[:1900], ephemeral=True)
+        elif not falou:
+            await it.followup.send("✅ Pronto!", ephemeral=True)
+
+    async def _rodar(self, c, guild, autor, alvo, responder):
+        """Executa as ações do comando. Devolve (respondeu?, erros)."""
+        ctx = contexto(guild, autor, alvo)
+        falou, erros = False, []
+        # a resposta pública vem primeiro por causa do jeito que o Discord trata respostas
+        acoes = sorted(c.get("acoes") or [], key=lambda a: a.get("onde", "aqui") != "aqui" or a.get("tipo") != "mensagem")
+        for a in acoes:
+            try:
+                pessoa = alvo if a.get("em") == "alvo" else autor
+                if a.get("tipo") in ("cargo_dar", "cargo_tirar"):
+                    await self._mexer_cargo(guild, pessoa, a.get("cargo"), a["tipo"] == "cargo_dar")
+                    continue
+                msg = a.get("msg") or {}
+                if a.get("modelo"):
+                    modelo = self._modelo(a["modelo"])
+                    if not modelo:
+                        raise ValueError("O modelo deste comando foi apagado.")
+                    msg = modelo["msg"]
+                kw = montar(msg, ctx) | {"allowed_mentions": mencoes(msg)}
+                onde = a.get("onde", "aqui")
+                if onde in ("aqui", "privado"):
+                    await responder(kw, onde == "privado")
+                    falou = True
+                elif onde == "pv":
+                    await pessoa.send(**kw)
+                else:
+                    canal = guild.get_channel(_int(a.get("canal")))
+                    if not canal:
+                        raise ValueError("O canal deste comando não existe mais.")
+                    await canal.send(**kw)
+            except Exception as e:
+                erros.append(erro_legivel(e))
+        return falou, erros
+
+    @staticmethod
+    async def _mexer_cargo(guild, pessoa, cargo_id, dar=None):
+        cargo = guild.get_role(_int(cargo_id))
+        if not cargo or not isinstance(pessoa, discord.Member):
+            raise ValueError("Cargo ou membro não encontrado.")
+        if cargo.permissions.administrator:
+            raise ValueError("Por segurança, o bot não entrega cargo de administrador.")
+        tem = cargo in pessoa.roles
+        dar = (not tem) if dar is None else dar
+        if dar and not tem:
+            await pessoa.add_roles(cargo, reason="Cantinho")
+        elif tem and not dar:
+            await pessoa.remove_roles(cargo, reason="Cantinho")
+        return cargo, dar
+
+    async def _ao_mensagem(self, msg: discord.Message):
+        if not self._daqui(msg.guild):
+            return
+        if msg.type.name.startswith("premium_guild") and isinstance(msg.author, discord.Member):
+            await self._boost(msg.author)
+            return
+        if msg.author.bot:
+            return
+        if self.sorteio:
+            self._contar_mensagem(msg.author.id)
+        if not msg.content.startswith("!"):
+            return
+        nome = msg.content[1:].split(maxsplit=1)[0].lower() if len(msg.content) > 1 else ""
+        c = next((x for x in self.cfg.get("comandos") or []
+                  if x.get("tipo") == "texto" and x["nome"] == nome and x.get("ativo", True)), None)
+        if not c or not self._pode(c, msg.author):
+            return
+        alvo = next((m for m in msg.mentions if isinstance(m, discord.Member)), None)
+        if self._usa_alvo(c) and not alvo:
+            await msg.reply(f"Marque a pessoa. Exemplo: `!{nome} @membro`", mention_author=False)
+            return
+
+        async def responder(kw, privado):
+            # mensagem comum não tem resposta "só para quem usou", então vai no PV
+            await (msg.author if privado else msg.channel).send(**kw)
+
+        _, erros = await self._rodar(c, msg.guild, msg.author, alvo, responder)
+        if erros:
+            await msg.channel.send("⚠️ " + "\n⚠️ ".join(erros)[:1900], delete_after=15)
+
+    # ---- cliques nos botões dos modelos
+    async def _ao_clicar(self, it: discord.Interaction):
+        cid = (it.data or {}).get("custom_id", "") if it.type == discord.InteractionType.component else ""
+        if cid.startswith("cantsorteio:"):
+            await self._participar(it, cid.split(":", 1)[1])
+            return
+        if not cid.startswith("cantinho:"):
+            return
+        with _db() as con:
+            linha = con.execute("SELECT dados FROM botoes WHERE id = ?", (cid[9:],)).fetchone()
+        if not linha or not it.guild:
+            await it.response.send_message("❌ Este botão não funciona mais.", ephemeral=True)
+            return
+        b = json.loads(linha[0])
+        acao = b.get("acao")
+        try:
+            if acao == "ticket" and self.abrir_ticket:
+                await self.abrir_ticket(it)
+                return
+            if acao == "suporte" and self.abrir_suporte:
+                await self.abrir_suporte(it)
+                return
+            await it.response.defer(ephemeral=True, thinking=True)
+            ctx = contexto(it.guild, it.user)
+            if acao == "cargo":
+                cargo, deu = await self._mexer_cargo(it.guild, it.user, b.get("cargo"))
+                texto = preencher(b.get("resposta"), ctx) if deu and b.get("resposta") else (
+                    f"{'✅ Você recebeu' if deu else '➖ Você tirou'} o cargo {cargo.mention}.")
+                await it.followup.send(texto[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                return
+            modelo = self._modelo(b.get("modelo")) if b.get("modelo") else None
+            msg = modelo["msg"] if modelo else {"modo": "texto", "conteudo": b.get("resposta") or "✿"}
+            await it.followup.send(**montar(msg, ctx), ephemeral=True,
+                                   allowed_mentions=discord.AllowedMentions.none())
+        except Exception as e:
+            texto = "❌ " + erro_legivel(e)
+            if it.response.is_done():
+                await it.followup.send(texto, ephemeral=True)
+            else:
+                await it.response.send_message(texto, ephemeral=True)
+
+    # ---- sorteios montados no site
+    @staticmethod
+    def _ler_sorteio(sid):
+        with _db() as c:
+            l = c.execute("SELECT dados, msg_id, termina, status, ganhadores, "
+                          "(SELECT COUNT(*) FROM sorteio_gente WHERE sid = s.id) FROM sorteios s WHERE id = ?",
+                          (sid,)).fetchone()
+        return None if not l else {**json.loads(l[0]), "id": sid, "msg_id": l[1], "termina": l[2], "status": l[3],
+                                   "ganhadores": json.loads(l[4]), "n": l[5]}
+
+    def _lista_sorteios(self):
+        with _db() as c:
+            ids = [x[0] for x in c.execute("SELECT id FROM sorteios ORDER BY rowid DESC LIMIT 20")]
+        return [{k: s.get(k) for k in ("id", "premio", "canal", "termina", "status", "n", "vencedores", "link")}
+                for s in map(self._ler_sorteio, ids)]
+
+    def _ctx_sorteio(self, g, s):
+        c = contexto(g, g.get_member(_int(s.get("por"))) or g.me)
+        return c | {"premio": s["premio"], "vencedores": str(s["vencedores"]), "termina": f"<t:{s['termina']}:R>",
+                    "data": f"<t:{s['termina']}:f>", "participantes": str(s["n"]), "host": c["user"],
+                    "ganhadores": ", ".join(f"<@{u}>" for u in s["ganhadores"]) or "ninguém"}
+
+    def _render_sorteio(self, g, s) -> dict:
+        kw = montar(s["msg"], self._ctx_sorteio(g, s))
+        fim = s["status"] != "ativo"
+        botao = ui.Button(label=f"{'Encerrado' if fim else s.get('botao') or 'Participar'} ({s['n']})"[:80],
+                          emoji=_emoji(s.get("emoji") or "🎉"), custom_id=f"cantsorteio:{s['id']}", disabled=fim,
+                          style=ESTILOS.get(s.get("estilo"), discord.ButtonStyle.secondary))
+        v = kw.get("view")
+        if isinstance(v, ui.LayoutView):
+            caixa = next((x for x in v.children if isinstance(x, ui.Container)), None)
+            (caixa if caixa and s.get("lugar") != "fora" else v).add_item(ui.ActionRow(botao))
+        else:
+            kw["view"] = (v or ui.View(timeout=None)).add_item(botao)
+        return kw
+
+    async def _pedido_sorteio(self, g, a) -> str:
+        if a["tipo"] == "sorteio_criar":
+            s = a["sorteio"]
+            canal = g.get_channel(_int(s.get("canal")))
+            if not isinstance(canal, discord.TextChannel):
+                raise ValueError("Canal não encontrado.")
+            termina = int(time.time()) + int(s["segundos"])
+            s = {**s, "id": a["id"], "por": a.get("por"), "termina": termina, "status": "ativo", "ganhadores": [], "n": 0}
+            m = await canal.send(**self._render_sorteio(g, s), allowed_mentions=mencoes(s["msg"], everyone=True))
+            s["link"] = m.jump_url
+            with _db() as c:
+                c.execute("INSERT INTO sorteios (id, dados, msg_id, termina, status) VALUES (?, ?, ?, ?, 'ativo')",
+                          (s["id"], json.dumps(s, ensure_ascii=False), m.id, termina))
+            return m.jump_url
+        s = self._ler_sorteio(a.get("sid"))
+        if not s:
+            raise ValueError("Sorteio não encontrado.")
+        if a["tipo"] == "sorteio_encerrar" and s["status"] == "ativo":
+            await self._encerrar(g, s)
+        elif a["tipo"] == "sorteio_cancelar" and s["status"] == "ativo":
+            self._marcar(s["id"], "cancelado", [])
+            await self._editar_sorteio(g, s["id"])
+        elif a["tipo"] == "sorteio_resortear" and s["status"] == "encerrado":
+            novos = self._sortear(g, s, 1, fora=s["ganhadores"])
+            if not novos:
+                raise ValueError("Não sobrou ninguém para sortear.")
+            self._marcar(s["id"], "encerrado", s["ganhadores"] + novos)
+            await self._anunciar(g, {**s, "ganhadores": novos})
+        else:
+            raise ValueError("Esse sorteio já acabou." if s["status"] != "ativo" else "Encerre o sorteio primeiro.")
+        return s.get("link", "")
+
+    @staticmethod
+    def _marcar(sid, status, ganhadores):
+        with _db() as c:
+            c.execute("UPDATE sorteios SET status = ?, ganhadores = ? WHERE id = ?", (status, json.dumps(ganhadores), sid))
+
+    def _falta(self, s, m) -> str:
+        """Devolve o que falta para a pessoa poder participar ('' = pode)."""
+        ids = {str(r.id) for r in m.roles}
+        if s.get("exige_cargo") and str(s["exige_cargo"]) not in ids:
+            return f"Você precisa do cargo <@&{s['exige_cargo']}>."
+        if s.get("bloqueia_cargo") and str(s["bloqueia_cargo"]) in ids:
+            return f"Quem tem o cargo <@&{s['bloqueia_cargo']}> não pode participar."
+        if s.get("exige_tag"):
+            tag = getattr(m, "primary_guild", None)
+            if not tag or tag.id != m.guild.id or not tag.identity_enabled:
+                return "Você precisa usar a tag deste servidor no seu perfil."
+        minimo = _int(s.get("min_msgs"))
+        if minimo:
+            with _db() as c:
+                l = c.execute("SELECT n FROM sorteio_msgs WHERE sid = ? AND uid = ?", (s["id"], m.id)).fetchone()
+            n = l[0] if l else 0
+            if n < minimo:
+                return f"Você precisa de {minimo} mensagens desde o começo do sorteio. Agora você tem {n}."
+        return ""
+
+    def _contar_mensagem(self, uid):
+        with _db() as c:
+            for sid, dados in c.execute("SELECT id, dados FROM sorteios WHERE status = 'ativo'").fetchall():
+                if _int(json.loads(dados).get("min_msgs")):
+                    c.execute("INSERT INTO sorteio_msgs VALUES (?, ?, 1) ON CONFLICT(sid, uid) DO UPDATE SET n = n + 1",
+                              (sid, uid))
+
+    async def _participar(self, it: discord.Interaction, sid: str):
+        s = self._ler_sorteio(sid)
+        if not s or s["status"] != "ativo" or s["termina"] <= time.time() or not isinstance(it.user, discord.Member):
+            await it.response.send_message("🔒 Este sorteio já acabou.", ephemeral=True)
+            return
+        with _db() as c:
+            saiu = c.execute("DELETE FROM sorteio_gente WHERE sid = ? AND uid = ?", (sid, it.user.id)).rowcount
+        if saiu:
+            texto = "Você saiu do sorteio. Se quiser voltar, é só clicar de novo."
+        else:
+            falta = self._falta(s, it.user)
+            if falta:
+                await it.response.send_message(f"❌ {falta}", ephemeral=True)
+                return
+            with _db() as c:
+                c.execute("INSERT OR IGNORE INTO sorteio_gente VALUES (?, ?)", (sid, it.user.id))
+            texto = "🎉 Você entrou no sorteio! Boa sorte!"
+        self._sujos.add(sid)
+        await it.response.send_message(texto, ephemeral=True)
+
+    def _sortear(self, g, s, n, fora=()):
+        with _db() as c:
+            ids = [x[0] for x in c.execute("SELECT uid FROM sorteio_gente WHERE sid = ?", (s["id"],))]
+        # quem saiu do servidor ou perdeu o requisito não entra no sorteio
+        valem = [u for u in ids if u not in fora and (m := g.get_member(u)) and not self._falta(s, m)]
+        return random.SystemRandom().sample(valem, min(n, len(valem)))
+
+    async def _editar_sorteio(self, g, sid):
+        s = self._ler_sorteio(sid)
+        canal = g.get_channel(_int(s["canal"]))
+        if canal:
+            await canal.get_partial_message(s["msg_id"]).edit(**self._render_sorteio(g, s))
+
+    async def _anunciar(self, g, s):
+        canal = g.get_channel(_int(s["canal"]))
+        if not canal:
+            return
+        padrao = "🎉 Parabéns {ganhadores}! Vocês ganharam **{premio}**!"
+        texto = preencher(s.get("msg_fim") or padrao, self._ctx_sorteio(g, s)) if s["ganhadores"] else (
+            f"O sorteio de **{s['premio']}** acabou sem participantes válidos.")
+        await canal.send(texto[:2000], reference=canal.get_partial_message(s["msg_id"]).to_reference(fail_if_not_exists=False),
+                         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
+
+    async def _encerrar(self, g, s):
+        s["ganhadores"] = self._sortear(g, s, int(s["vencedores"]))
+        self._marcar(s["id"], "encerrado", s["ganhadores"])  # marca antes de avisar para nunca sortear duas vezes
+        try:
+            await self._editar_sorteio(g, s["id"])
+        except discord.HTTPException as e:
+            print(f"[Sorteio] Não consegui editar a mensagem: {erro_legivel(e)}")
+        await self._anunciar(g, s)
+
+    async def _laco_sorteios(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
+            await asyncio.sleep(5)
+            g = self.guild()
+            if not g or g.unavailable:
+                continue
+            with _db() as c:
+                fim = [x[0] for x in c.execute("SELECT id FROM sorteios WHERE status = 'ativo' AND termina <= ?",
+                                               (int(time.time()),))]
+            for sid in fim:
+                self._sujos.discard(sid)
+                try:
+                    await self._encerrar(g, self._ler_sorteio(sid))
+                except Exception as e:
+                    print(f"[Sorteio] Erro ao encerrar: {erro_legivel(e)}")
+            for sid in list(self._sujos):
+                self._sujos.discard(sid)
+                try:
+                    await self._editar_sorteio(g, sid)
+                except Exception as e:
+                    print(f"[Sorteio] Erro ao atualizar o contador: {erro_legivel(e)}")
