@@ -52,7 +52,7 @@ def _int(v) -> int:
 
 def _url(v) -> str:
     v = str(v or "").strip()
-    return v if v.startswith(("http://", "https://")) else ""
+    return v if v.startswith(("http://", "https://", "attachment://")) else ""
 
 
 def _cor(v) -> int:
@@ -453,7 +453,11 @@ class Cantinho:
             if not isinstance(canal, (discord.TextChannel, discord.VoiceChannel)):
                 raise ValueError("Canal não encontrado.")
             quem = g.get_member(_int(a.get("por"))) or g.me
-            m = await canal.send(**montar(a["msg"], contexto(g, quem)),
+            ctx = contexto(g, quem)
+            if a.get("tipo") == "testar":  # valores de exemplo para as mensagens de comando
+                ctx = {"pedido": "10 giros", "cliente": quem.mention, "feito_por": quem.mention, "mes": "12/2026",
+                       "tickets": "1", "fidelidade": "⏳ 1/3 tickets este mês"} | ctx
+            m = await canal.send(**montar(a["msg"], ctx),
                                  allowed_mentions=mencoes(a["msg"], everyone=a.get("tipo") == "enviar"))
             return {"id": a["id"], "ok": True, "link": m.jump_url}
         except Exception as e:
@@ -475,6 +479,18 @@ class Cantinho:
         except Exception as e:
             print(f"[Cantinho] Não consegui guardar o transcript no site: {erro_legivel(e)}")
             return None
+
+    def mensagem(self, secao: str, padrao: dict, extra: dict, guild, membro, arquivo: str = "") -> dict:
+        """Mensagem editável no site usada por um comando. arquivo = nome da imagem anexada, que vai dentro dela."""
+        msg = json.loads(json.dumps(self.secao(secao).get("msg") or padrao))
+        ctx = contexto(guild, membro) | extra
+        if arquivo:
+            link = f"attachment://{arquivo}"
+            if msg.get("modo") == "container":
+                msg.setdefault("container", {}).setdefault("blocos", []).append({"t": "imagens", "urls": [link]})
+            else:
+                msg.setdefault("embed", {})["imagem"] = link
+        return montar(msg, ctx) | {"allowed_mentions": mencoes(msg)}
 
     # ---- mensagens automáticas
     async def _mandar(self, secao: str, guild, membro):

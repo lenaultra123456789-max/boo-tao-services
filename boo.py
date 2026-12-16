@@ -6,7 +6,6 @@ import json
 import math
 import operator
 import os
-import random
 import re
 import sqlite3
 import time
@@ -242,7 +241,6 @@ ID_CANAL_LOGS = 0
 ID_CARGO_STAFF = 1512114340885696602
 ID_CANAL_ENTREGAS = 0
 ID_CANAL_FEEDBACK = 0
-ID_CANAL_FEEDBACK_5_ESTRELAS = 0
 
 # ==============================================================================
 # 🤝 CONFIGURAÇÕES DE PARCERIA
@@ -265,7 +263,6 @@ ID_CARGO_EQUIPE_MANUAL = 1541265269622575134
 CANAL_CONTADOR_ID = 0
 PREFIXO_NOME = "⩇⩇﹒membros﹒⚘१﹕"
 
-ultimos_atendimentos: dict[int, dict] = {}
 pedidos_ativos: dict[int, int] = {}
 responsaveis_ticket: dict[int, list[int]] = {}
 _lock_demanda = asyncio.Lock()
@@ -297,8 +294,6 @@ COR_CANTINHO = "#e62e2e"
 OPCOES_JOGO_PEDIDO = [
     app_commands.Choice(name="Genshin", value="Genshin"),
     app_commands.Choice(name="Honkai", value="Honkai"),
-    app_commands.Choice(name="Wuthering Waves", value="Wuthering Waves"),
-    app_commands.Choice(name="Zenless", value="Zenless"),
 ]
 
 _GIROS_ABAIXO = {5: 8.00, 10: 16.00, 20: 26.00, 30: 36.00, 40: 46.00, 50: 56.00,
@@ -409,57 +404,6 @@ def remover_responsavel_ticket(canal_id: int, user_id: int):
         lista.remove(user_id)
 
 
-async def salvar_dados_avaliacao_ticket(
-    canal_id: int,
-    guild_id: int,
-    canal_nome: str,
-    cliente_id: int | None,
-    responsaveis_ids: list[int],
-):
-    await init_db_loja()
-    ids_unicos = list(dict.fromkeys(responsaveis_ids))
-    responsaveis_ticket[canal_id] = ids_unicos
-    async with aiosqlite.connect(DB_LOJA) as db:
-        await db.execute(
-            """
-            INSERT OR REPLACE INTO avaliacoes_ticket (
-                canal_id, guild_id, canal_nome, cliente_id, responsaveis_json
-            ) VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                canal_id,
-                guild_id,
-                canal_nome,
-                cliente_id,
-                json.dumps(ids_unicos),
-            ),
-        )
-        await db.commit()
-
-
-async def buscar_dados_avaliacao_ticket(canal_id: int) -> dict | None:
-    await init_db_loja()
-    async with aiosqlite.connect(DB_LOJA) as db:
-        async with db.execute(
-            """
-            SELECT canal_id, guild_id, canal_nome, cliente_id, responsaveis_json
-            FROM avaliacoes_ticket
-            WHERE canal_id = ?
-            """,
-            (canal_id,),
-        ) as cur:
-            row = await cur.fetchone()
-    if not row:
-        return None
-    return {
-        "canal_id": row[0],
-        "guild_id": row[1],
-        "canal_nome": row[2],
-        "cliente_id": row[3],
-        "responsaveis_ids": json.loads(row[4] or "[]"),
-    }
-
-
 # ------------------------------------------------------------------------------
 # 📊 ESTATÍSTICAS DOS FARMS (pedidos pegos + avaliações recebidas)
 # ------------------------------------------------------------------------------
@@ -477,53 +421,6 @@ async def _gravar_pedido_farm(canal_id: int, farm_id: int):
         print(f"Erro ao registrar pedido do farm {farm_id}: {e}")
 
 
-async def resolver_canal_avaliacao(canal_id: int, avaliador_id: int) -> int:
-    """Os botões de estrela voltam com canal_id=0 depois de reiniciar o bot.
-    Nesse caso, usa o último ticket fechado desse cliente."""
-    if canal_id:
-        return canal_id
-    await init_db_loja()
-    async with aiosqlite.connect(DB_LOJA) as db:
-        async with db.execute(
-            "SELECT canal_id FROM avaliacoes_ticket WHERE cliente_id = ? "
-            "ORDER BY rowid DESC LIMIT 1",
-            (avaliador_id,),
-        ) as cur:
-            row = await cur.fetchone()
-    return row[0] if row else 0
-
-
-async def registrar_avaliacao_farm(canal_id: int, avaliador_id: int, estrelas: int):
-    if not canal_id:
-        return
-    try:
-        dados = await buscar_dados_avaliacao_ticket(canal_id)
-        ids = list(dict.fromkeys(responsaveis_ticket.get(canal_id, [])))
-        if dados:
-            for uid in dados["responsaveis_ids"]:
-                if uid not in ids:
-                    ids.append(uid)
-        if not ids:
-            return
-        async with aiosqlite.connect(DB_LOJA) as db:
-            for farm_id in ids:
-                await db.execute(
-                    "INSERT OR REPLACE INTO farm_avaliacoes "
-                    "(canal_id, farm_id, avaliador_id, estrelas, registrado_em) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (
-                        canal_id,
-                        farm_id,
-                        avaliador_id,
-                        estrelas,
-                        datetime.now(timezone.utc).isoformat(),
-                    ),
-                )
-            await db.commit()
-    except Exception as e:
-        print(f"Erro ao registrar avaliação do ticket {canal_id}: {e}")
-
-
 async def buscar_stats_farms() -> dict[int, dict]:
     await init_db_loja()
     stats: dict[int, dict] = {}
@@ -532,19 +429,7 @@ async def buscar_stats_farms() -> dict[int, dict]:
             "SELECT farm_id, COUNT(*) FROM farm_pedidos GROUP BY farm_id"
         ) as cur:
             for farm_id, qtd in await cur.fetchall():
-                stats[farm_id] = {"pedidos": qtd, "avaliacoes": 0, "media": 0.0, "cinco": 0}
-        async with db.execute(
-            "SELECT farm_id, COUNT(*), AVG(estrelas), "
-            "SUM(CASE WHEN estrelas = 5 THEN 1 ELSE 0 END) "
-            "FROM farm_avaliacoes GROUP BY farm_id"
-        ) as cur:
-            for farm_id, qtd, media, cinco in await cur.fetchall():
-                s = stats.setdefault(
-                    farm_id, {"pedidos": 0, "avaliacoes": 0, "media": 0.0, "cinco": 0}
-                )
-                s["avaliacoes"] = qtd
-                s["media"] = float(media or 0)
-                s["cinco"] = int(cinco or 0)
+                stats[farm_id] = {"pedidos": qtd}
     return stats
 
 
@@ -680,20 +565,6 @@ def montar_embed_galeria_feedback() -> discord.Embed:
     return embed
 
 
-def montar_embed_avalie_pv(nome_canal: str, nome_guild: str) -> discord.Embed:
-    embed = discord.Embed(
-        description=modelo_texto_1(
-            "AVALIE",
-            "ATENDIMENTO",
-            f"Seu ticket #{nome_canal} no servidor {nome_guild} foi encerrado!",
-            "Avalie nosso atendimento clicando nas estrelas abaixo (de 1 até 5 estrelas).",
-        )
-    )
-    embed.set_image(url=IMAGEM_BANNER_FEEDBACK_GALERIA)
-    embed.set_footer(text=f"{NOME_LOJA} • Avaliação de Atendimento")
-    return embed
-
-
 # ==============================================================================
 # 📝 FORMULÁRIO DE TICKET, LOGIN E VIEWS PERSISTENTES
 # ==============================================================================
@@ -774,7 +645,7 @@ class FormularioTicketModal(discord.ui.Modal):
             )
 
         jogo_limpo = self.jogo.lower()
-        for nome_jogo in ("genshin", "star rail", "honkai", "zenless", "wuthering"):
+        for nome_jogo in ("genshin", "star rail", "honkai"):
             if nome_jogo in jogo_limpo:
                 jogo_limpo = nome_jogo
                 break
@@ -839,14 +710,6 @@ class SeletorJogoSelect(discord.ui.Select):
             discord.SelectOption(
                 label="꣑९⠀﹒⠀Honkai: Star Rail⠀﹒⠀⏒⏒",
                 description="Missões, universo simulado, farm...",
-            ),
-            discord.SelectOption(
-                label="꣑९⠀﹒⠀Zenless Zone Zero⠀﹒⠀⏒⏒",
-                description="Comissões, defesa shiyu, farm...",
-            ),
-            discord.SelectOption(
-                label="꣑९⠀﹒⠀Wuthering Waves⠀﹒⠀⏒⏒",
-                description="Exploração, ecos, torre...",
             ),
         ]
         super().__init__(
@@ -1410,7 +1273,7 @@ async def retomar_pagamentos_pendentes_mp() -> None:
 
 
 # ==============================================================================
-# 📊 DEMANDA DE TICKETS (CANAL DE VOZ + /demanda)
+# 📊 DEMANDA DE TICKETS (CANAL DE VOZ)
 # ==============================================================================
 # Canais dentro das categorias de ticket que NÃO são tickets (não entram na demanda)
 NOMES_FORA_DEMANDA = ("entrega", "sorteio")
@@ -1421,36 +1284,6 @@ def canal_conta_na_demanda(canal: discord.abc.GuildChannel) -> bool:
         return False
     nome = canal.name.lower()
     return not any(trecho in nome for trecho in NOMES_FORA_DEMANDA)
-
-
-async def obter_tickets_abertos_no_mes() -> int:
-    mes = datetime.now(timezone.utc).strftime("%Y-%m")
-    await init_db_loja()
-    async with aiosqlite.connect(DB_LOJA) as db:
-        async with db.execute(
-            "SELECT COALESCE(SUM(quantidade), 0) FROM tickets_mensais WHERE ano_mes = ?",
-            (mes,),
-        ) as cur:
-            row = await cur.fetchone()
-    return int(row[0]) if row else 0
-
-
-def calcular_demanda_tickets(total: int) -> tuple[str, str, str, int]:
-    if total <= 20:
-        return "🟢", "Baixa", "Atendimento tranquilo e fila sob controle.", COR_VERMELHO
-    if total <= 30:
-        return (
-            "🟠",
-            "Moderada",
-            "Movimento subindo; vale ficar de olho na fila.",
-            COR_VERMELHO,
-        )
-    return (
-        "🔴",
-        "Alta",
-        "Demanda intensa; o tempo de resposta pode aumentar.",
-        COR_VERMELHO,
-    )
 
 
 def obter_total_tickets_abertos(guild: discord.Guild | None) -> int:
@@ -1535,8 +1368,6 @@ class BooTaoBot(commands.Bot):
         self.add_view(ControlesTicketView())
         self.add_view(ViewBotaoLogin())
         self.add_view(CargosFarmView())
-        self.add_view(ViewBotaoCadastroFarm())
-        self.add_view(ViewBotaoTopicoPedidos())
         self.add_view(CopiarCodigoPixView())
         self.add_view(PainelSuporteView())
         self.add_view(CoresView())
@@ -1548,7 +1379,6 @@ class BooTaoBot(commands.Bot):
         except Exception as e:
             print(f"Erro ao retomar pagamentos Mercado Pago pendentes: {e}")
 
-        self.add_view(AvaliacaoEstrelasView("ticket", canal_id=0))
         if not atualizar_contador.is_running():
             atualizar_contador.start()
         self.tree.interaction_check = checar_permissao_global
@@ -1561,134 +1391,6 @@ bot = BooTaoBot()
 
 
 
-
-
-async def enviar_feedback_5_estrelas_no_canal(
-    avaliador: discord.abc.User, canal_id: int
-):
-    dados = await buscar_dados_avaliacao_ticket(canal_id)
-    responsaveis_ids = list(dict.fromkeys(responsaveis_ticket.get(canal_id, [])))
-    canal_nome = str(canal_id)
-
-    if dados:
-        canal_nome = dados["canal_nome"]
-        for uid in dados["responsaveis_ids"]:
-            if uid not in responsaveis_ids:
-                responsaveis_ids.append(uid)
-
-    if responsaveis_ids:
-        mencoes_responsaveis = ", ".join(f"<@{uid}>" for uid in responsaveis_ids)
-    else:
-        mencoes_responsaveis = "a equipe da Boo Tao Services"
-
-    id_canal_5 = ID_CANAL_FEEDBACK_5_ESTRELAS or ID_CANAL_FEEDBACK
-    if not id_canal_5:
-        return
-    canal_destino = bot.get_channel(id_canal_5)
-    if canal_destino is None:
-        try:
-            canal_destino = await bot.fetch_channel(id_canal_5)
-        except Exception:
-            canal_destino = None
-
-    if not isinstance(canal_destino, discord.TextChannel):
-        return
-
-    linha_ticket = (
-        f"\n-# ꣑९⠀﹒⠀↷⠀﹒⠀Ticket: `#{canal_nome}`"
-        if canal_nome != str(canal_id)
-        else ""
-    )
-    embed_5_estrelas = discord.Embed(
-        description=modelo_texto_1(
-            "FEEDBACK",
-            "NOVO",
-            f"{avaliador.mention} avaliou o serviço feito por {mencoes_responsaveis}!",
-            "Nota: ⭐⭐⭐⭐⭐ (5/5)" + (f" ﹒ Ticket: `#{canal_nome}`" if canal_nome != str(canal_id) else ""),
-        )
-    )
-    embed_5_estrelas.set_image(url=IMAGEM_BANNER_FEEDBACK_GALERIA)
-    embed_5_estrelas.set_footer(text="Boo Tao Services • Avaliação 5 Estrelas")
-
-    await canal_destino.send(
-        embed=embed_5_estrelas,
-        allowed_mentions=discord.AllowedMentions(users=True),
-    )
-
-
-class AvaliacaoEstrelasView(discord.ui.View):
-    def __init__(self, canal_nome: str, canal_id: int = 0):
-        super().__init__(timeout=None)
-        self.canal_nome = canal_nome
-        self.canal_id = canal_id
-
-    async def _registrar_estrela(self, interaction: discord.Interaction, qtd: int):
-        estrelas = "⭐" * qtd
-        canal_real = await resolver_canal_avaliacao(self.canal_id, interaction.user.id)
-        await registrar_avaliacao_farm(canal_real, interaction.user.id, qtd)
-        if qtd == 5:
-            await enviar_feedback_5_estrelas_no_canal(
-                avaliador=interaction.user, canal_id=canal_real
-            )
-        await interaction.response.send_message(
-            f"💜 Obrigado por avaliar com **{estrelas} ({qtd}/5)** referente ao ticket **`#{self.canal_nome}`**!",
-            ephemeral=True,
-        )
-
-    @discord.ui.button(
-        label="1",
-        emoji="⭐",
-        style=discord.ButtonStyle.secondary,
-        custom_id="avaliar_1_estrela",
-    )
-    async def estrela_1(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        await self._registrar_estrela(interaction, 1)
-
-    @discord.ui.button(
-        label="2",
-        emoji="⭐",
-        style=discord.ButtonStyle.secondary,
-        custom_id="avaliar_2_estrelas",
-    )
-    async def estrela_2(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        await self._registrar_estrela(interaction, 2)
-
-    @discord.ui.button(
-        label="3",
-        emoji="⭐",
-        style=discord.ButtonStyle.secondary,
-        custom_id="avaliar_3_estrelas",
-    )
-    async def estrela_3(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        await self._registrar_estrela(interaction, 3)
-
-    @discord.ui.button(
-        label="4",
-        emoji="⭐",
-        style=discord.ButtonStyle.secondary,
-        custom_id="avaliar_4_estrelas",
-    )
-    async def estrela_4(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        await self._registrar_estrela(interaction, 4)
-
-    @discord.ui.button(
-        label="5",
-        emoji="⭐",
-        style=discord.ButtonStyle.primary,
-        custom_id="avaliar_5_estrelas",
-    )
-    async def estrela_5(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        await self._registrar_estrela(interaction, 5)
 
 
 @tasks.loop(minutes=5)
@@ -1726,7 +1428,6 @@ async def antes_do_loop():
 
 
 ID_CARGO_FARM = 1462892514423078984
-ID_FORUM_PEDIDOS_FINALIZADOS = 1574244442032832613
 
 
 async def init_db_aprovacoes_farm():
@@ -1781,160 +1482,6 @@ async def remover_aprovacao_farm_pendente(user_id: int):
         await db.commit()
 
 
-async def _resolver_guild_e_membro(
-    user_id: int, guild_id_preferencial: int | None = None
-) -> tuple[discord.Guild | None, discord.Member | None]:
-    guilds_candidatas: list[discord.Guild] = []
-    if guild_id_preferencial:
-        g = bot.get_guild(guild_id_preferencial)
-        if g is None:
-            try:
-                g = await bot.fetch_guild(guild_id_preferencial)
-            except Exception:
-                g = None
-        if g:
-            guilds_candidatas.append(g)
-
-    for g in bot.guilds:
-        if all(item.id != g.id for item in guilds_candidatas):
-            guilds_candidatas.append(g)
-
-    for guild in guilds_candidatas:
-        membro = guild.get_member(user_id)
-        if membro is None:
-            try:
-                membro = await guild.fetch_member(user_id)
-            except Exception:
-                membro = None
-        if membro:
-            return guild, membro
-
-    return (guilds_candidatas[0] if guilds_candidatas else None), None
-
-
-class ModalCadastroFarm(discord.ui.Modal, title="Cadastro de Farm"):
-    apelido_input = discord.ui.TextInput(
-        label="Seu apelido (vira 'farm <apelido>')",
-        placeholder="Ex: yuyu",
-        required=True,
-        max_length=25,
-    )
-    nome_completo_input = discord.ui.TextInput(
-        label="Seu nome completo",
-        placeholder="Digite seu nome completo...",
-        required=True,
-        max_length=150,
-    )
-    pix_input = discord.ui.TextInput(
-        label="Sua chave Pix",
-        placeholder="CPF, e-mail, telefone ou chave aleatória...",
-        required=True,
-        max_length=150,
-    )
-
-    def __init__(self, guild_id_preferencial: int | None = None):
-        super().__init__()
-        self.guild_id_preferencial = guild_id_preferencial
-
-    async def on_submit(self, interaction: discord.Interaction):
-        apelido_limpo = " ".join(self.apelido_input.value.strip().split())
-        nome_completo = " ".join(self.nome_completo_input.value.strip().split())
-        chave_pix = self.pix_input.value.strip()
-
-        if not apelido_limpo:
-            await interaction.response.send_message(
-                "❌ Informe um apelido válido.", ephemeral=True
-            )
-            return
-
-        guild, membro = await _resolver_guild_e_membro(
-            interaction.user.id, self.guild_id_preferencial
-        )
-        if not guild or not membro:
-            await interaction.response.send_message(
-                "❌ Não consegui localizar você no servidor para atualizar o apelido e criar o tópico.",
-                ephemeral=True,
-            )
-            return
-
-        novo_nick = f"🏮१﹒farm﹕{apelido_limpo}﹒⠀⨳"[:32]
-        aviso_nick = ""
-        try:
-            await membro.edit(
-                nick=novo_nick, reason="Cadastro de apelido aprovado no farm"
-            )
-        except discord.Forbidden:
-            aviso_nick = (
-                "\n⚠️ Não consegui alterar seu apelido automaticamente "
-                "(verifique se meu cargo está acima do seu ou se tenho permissão de Gerenciar Apelidos)."
-            )
-        except discord.HTTPException as e:
-            aviso_nick = f"\n⚠️ Erro ao atualizar apelido: `{e}`"
-
-        canal_forum = guild.get_channel(ID_FORUM_PEDIDOS_FINALIZADOS)
-        if canal_forum is None:
-            try:
-                canal_forum = await guild.fetch_channel(ID_FORUM_PEDIDOS_FINALIZADOS)
-            except Exception:
-                canal_forum = None
-
-        if not isinstance(canal_forum, discord.ForumChannel):
-            await interaction.response.send_message(
-                f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ O canal `{ID_FORUM_PEDIDOS_FINALIZADOS}` não foi encontrado como Fórum.",
-                ephemeral=True,
-            )
-            return
-
-        titulo_topico = f"꣑𓍢⠀﹑Farm﹕{apelido_limpo}⠀﹒⠀🏮१"[:100]
-        conteudo_topico = f"{nome_completo} / pix: {chave_pix}"
-
-        try:
-            thread_criada, _ = await canal_forum.create_thread(
-                name=titulo_topico,
-                content=conteudo_topico,
-                reason=f"Tópico de farm criado para {membro} ({novo_nick})",
-            )
-        except discord.Forbidden:
-            await interaction.response.send_message(
-                f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ Sem permissão para criar tópicos no fórum {canal_forum.mention}.",
-                ephemeral=True,
-            )
-            return
-        except discord.HTTPException as e:
-            await interaction.response.send_message(
-                f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ Erro ao criar o tópico no fórum: `{e}`",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.send_message(
-            f"✅ Tudo pronto! Seu apelido foi atualizado para **`{novo_nick}`**{aviso_nick} "
-            f"e seu tópico foi criado em {canal_forum.mention}: {thread_criada.mention}",
-            ephemeral=True,
-        )
-
-
-class ViewBotaoCadastroFarm(discord.ui.View):
-    def __init__(self, guild_id_preferencial: int | None = None):
-        super().__init__(timeout=None)
-        self.guild_id_preferencial = guild_id_preferencial
-
-    @discord.ui.button(
-        label="Preencher dados de Farm",
-        style=discord.ButtonStyle.primary,
-        custom_id="damselette_btn_cadastro_farm",
-    )
-    async def btn_abrir_cadastro_farm(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        await interaction.response.send_modal(
-            ModalCadastroFarm(guild_id_preferencial=self.guild_id_preferencial)
-        )
-
-
 async def _entregar_cargo_aprovacao_farm(
     user_or_message: int | discord.Message,
 ) -> tuple[bool, str, int | None]:
@@ -1979,11 +1526,7 @@ async def _entregar_cargo_aprovacao_farm(
         return (
             True,
             (
-                f"✅ Confirmado! Você recebeu o cargo **{cargo.name}** no servidor **{guild.name}**.\n\n"
-                f"Antes de começar, leia com atenção estes dois canais:\n"
-                f"• https://discord.com/channels/1454633241930633396/1573078673647603822\n"
-                f"• https://discord.com/channels/1454633241930633396/1476619225434165248\n\n"
-                f"Agora clique no botão abaixo para preencher seu **apelido**, **nome completo** e **chave Pix** e criar seu tópico no fórum!"
+                f"✅ Confirmado! Você recebeu o cargo **{cargo.name}** no servidor **{guild.name}**. Bom trabalho!"
             ),
             guild.id,
         )
@@ -1999,146 +1542,6 @@ async def _entregar_cargo_aprovacao_farm(
             "❌ Ocorreu um erro ao tentar adicionar o cargo agora. Tente novamente em instantes.",
             None,
         )
-
-
-class ModalTopicoPedidos(discord.ui.Modal, title="Cadastro de Farm — Tópico"):
-    apelido_input = discord.ui.TextInput(
-        label="Seu apelido",
-        placeholder="Ex: yuyu",
-        required=True,
-        max_length=15,
-    )
-    nome_completo_input = discord.ui.TextInput(
-        label="Seu nome completo",
-        placeholder="Digite seu nome completo...",
-        required=True,
-        max_length=150,
-    )
-    pix_input = discord.ui.TextInput(
-        label="Sua chave Pix",
-        placeholder="CPF, e-mail, telefone ou chave aleatória...",
-        required=True,
-        max_length=150,
-    )
-
-    def __init__(self, guild_id_preferencial: int | None = None):
-        super().__init__()
-        self.guild_id_preferencial = guild_id_preferencial
-
-    async def on_submit(self, interaction: discord.Interaction):
-        apelido_limpo = " ".join(self.apelido_input.value.strip().split())
-        nome_completo = " ".join(self.nome_completo_input.value.strip().split())
-        chave_pix = self.pix_input.value.strip()
-
-        if not apelido_limpo:
-            await interaction.response.send_message(
-                "❌ Informe um apelido válido.", ephemeral=True
-            )
-            return
-
-        guild_id_alvo = (
-            interaction.guild.id if interaction.guild else self.guild_id_preferencial
-        )
-        guild, membro = await _resolver_guild_e_membro(
-            interaction.user.id, guild_id_alvo
-        )
-        if not guild or not membro:
-            await interaction.response.send_message(
-                "❌ Não consegui localizar você no servidor para atualizar o apelido e criar o tópico.",
-                ephemeral=True,
-            )
-            return
-
-        novo_nick = f"🌙१﹒farm﹕{apelido_limpo}﹒⨳"[:32]
-        aviso_nick = ""
-        try:
-            await membro.edit(
-                nick=novo_nick, reason="Atualização de apelido pelo botão de tópico"
-            )
-        except discord.Forbidden:
-            aviso_nick = (
-                "\n⚠️ Não consegui alterar seu apelido automaticamente "
-                "(verifique se meu cargo está acima do seu ou se tenho permissão de Gerenciar Apelidos)."
-            )
-        except discord.HTTPException as e:
-            aviso_nick = f"\n⚠️ Erro ao atualizar apelido: `{e}`"
-
-        canal_forum = guild.get_channel(ID_FORUM_PEDIDOS_FINALIZADOS)
-        if canal_forum is None:
-            try:
-                canal_forum = await guild.fetch_channel(ID_FORUM_PEDIDOS_FINALIZADOS)
-            except Exception:
-                canal_forum = None
-
-        if not isinstance(canal_forum, discord.ForumChannel):
-            await interaction.response.send_message(
-                f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ O canal `{ID_FORUM_PEDIDOS_FINALIZADOS}` não foi encontrado como Fórum.",
-                ephemeral=True,
-            )
-            return
-
-        titulo_topico = "꣑𓍢⠀﹑⠀Farm﹕⠀﹒⠀🏮१"[:100]
-        conteudo_topico = f"{nome_completo} / pix: {chave_pix}"
-
-        try:
-            thread_criada, _ = await canal_forum.create_thread(
-                name=titulo_topico,
-                content=conteudo_topico,
-                reason=f"Tópico de pedidos criado por {membro} ({novo_nick})",
-            )
-        except discord.Forbidden:
-            await interaction.response.send_message(
-                f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ Sem permissão para criar tópicos no fórum {canal_forum.mention}.",
-                ephemeral=True,
-            )
-            return
-        except discord.HTTPException as e:
-            await interaction.response.send_message(
-                f"✅ Apelido atualizado para **`{novo_nick}`**{aviso_nick}\n"
-                f"❌ Erro ao criar o tópico no fórum: `{e}`",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.send_message(
-            f"✅ Tudo certo! Seu apelido foi atualizado para **`{novo_nick}`**{aviso_nick} "
-            f"e seu tópico foi criado em {canal_forum.mention}: {thread_criada.mention}",
-            ephemeral=True,
-        )
-
-
-class ViewBotaoTopicoPedidos(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(
-        label="Criar meu tópico",
-        style=discord.ButtonStyle.secondary,
-        custom_id="damselette_btn_criar_topico_pedidos",
-    )
-    async def btn_criar_topico(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        guild_id = interaction.guild.id if interaction.guild else None
-        await interaction.response.send_modal(
-            ModalTopicoPedidos(guild_id_preferencial=guild_id)
-        )
-
-
-def montar_embed_topico_pedidos() -> discord.Embed:
-    embed = discord.Embed(
-        title="🌙१﹒Cadastro de Farm & Tópico",
-        description=(
-            "Clique no botão abaixo para preencher seu **apelido**, **nome completo** e **chave Pix**.\n\n"
-            "• Seu apelido no servidor será atualizado automaticamente\n"
-            "• Seu tópico será criado no fórum de pedidos finalizados"
-        ),
-        color=COR_VERMELHO,
-    )
-    embed.set_footer(text="Boo Tao Services")
-    return embed
 
 
 @bot.event
@@ -2523,16 +1926,11 @@ async def _confirmar_aprovacao_farm_pv(message: discord.Message):
     if resposta not in ("sim", "s", "yes"):
         return
 
-    sucesso, retorno, guild_id = await _entregar_cargo_aprovacao_farm(
+    _, retorno, _ = await _entregar_cargo_aprovacao_farm(
         message.author.id
     )
     try:
-        if sucesso:
-            await message.channel.send(
-                retorno, view=ViewBotaoCadastroFarm(guild_id_preferencial=guild_id)
-            )
-        else:
-            await message.channel.send(retorno)
+        await message.channel.send(retorno)
     except discord.HTTPException:
         pass
 
@@ -2764,39 +2162,6 @@ async def cmd_aprovar_farm(
 
 
 @bot.tree.command(
-    name="dadosfarm",
-    description="Abre o formulário para cadastrar apelido (farm <apelido>), nome completo, Pix e criar tópico",
-)
-async def cmd_dados_farm(interaction: discord.Interaction):
-    guild_id = interaction.guild.id if interaction.guild else None
-    await interaction.response.send_modal(
-        ModalCadastroFarm(guild_id_preferencial=guild_id)
-    )
-
-
-@bot.tree.command(
-    name="paineltopico",
-    description="Envia a embed com o botão para o membro criar seu tópico de pedidos",
-)
-@app_commands.default_permissions(administrator=True)
-async def cmd_painel_topico(interaction: discord.Interaction):
-    if not interaction.channel or not isinstance(
-        interaction.channel, discord.TextChannel
-    ):
-        await interaction.response.send_message(
-            "❌ Use este comando em um canal de texto do servidor.", ephemeral=True
-        )
-        return
-
-    await interaction.channel.send(
-        embed=montar_embed_topico_pedidos(), view=ViewBotaoTopicoPedidos()
-    )
-    await interaction.response.send_message(
-        "✅ Embed com botão enviada!", ephemeral=True
-    )
-
-
-@bot.tree.command(
     name="painelcargosfarm",
     description="Envia o painel sem imagem para o Farm escolher os cargos Manual e/ou Script",
 )
@@ -2831,119 +2196,93 @@ async def cmd_painel_cargos_farm(
     )
 
 
-@bot.tree.command(
-    name="demanda", description="Verifica e atualiza a demanda de tickets abertos"
-)
-async def cmd_demanda(interaction: discord.Interaction):
-    abertos = obter_total_tickets_abertos(interaction.guild)
-    emoji, nome_nivel, dica, cor = calcular_demanda_tickets(abertos)
-    atualizou_voz = await atualizar_canal_voz_demanda(interaction.guild, abertos)
-    no_mes = await obter_tickets_abertos_no_mes()
-
-    status_voz = (
-        "🔒 Atualizado"
-        if atualizou_voz
-        else "⚠️ Verifique permissões ou ID do canal"
-    )
-    embed = discord.Embed(
+ENTREGA_PADRAO = embed_para_msg(
+    discord.Embed(
         description=modelo_texto_2(
-            "DEMANDA",
-            "TICKETS",
-            dica,
+            "ENTREGA",
+            "REALIZADA",
+            f"Obrigada por comprar na {NOME_LOJA}! Aqui estão os detalhes.",
             [
-                f"Nível atual: {emoji} {nome_nivel}",
-                f"Tickets abertos: `{abertos}`",
-                f"Tickets abertos no mês: `{no_mes}`",
-                f"Canal de voz: {status_voz}",
-                "Faixas de demanda: 🟢 `0–20` • 🟠 `21–30` • 🔴 `31–50+`",
+                "Pedido: `{pedido}`",
+                "Cliente: {cliente}",
+                "Feito por: {feito_por}",
+                "Fidelidade ({mes}): `{tickets}` tickets no mês • {fidelidade}",
+                "Qualquer dúvida sobre sua entrega, abra um ticket de suporte.",
             ],
         )
     )
-    embed.set_footer(text=f"{NOME_LOJA} • Status de Demanda")
-    await interaction.response.send_message(embed=embed)
-
-
-@bot.tree.command(
-    name="entrega",
-    description="Registra a entrega de um pedido e exibe o histórico mensal do cliente",
 )
+EXTENSOES_IMAGEM = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+
+
+@bot.tree.command(name="entrega", description="Posta a entrega de um pedido, com a foto dentro do embed")
 @app_commands.describe(
-    pedido="Identificação ou resumo do pedido concluído",
+    pedido="O que foi entregue",
     cliente="Cliente que recebeu a entrega",
-    feito_por="Membro da equipe que concluiu o pedido",
-    canal="Canal opcional para enviar a entrega (se vazio, envia no canal atual)",
+    imagem="Foto da entrega (anexe o arquivo, não precisa de link)",
+    feito_por="Quem fez o pedido (se vazio, é você)",
+    canal="Canal onde postar (se vazio, usa o escolhido no site)",
 )
 async def cmd_entrega(
     interaction: discord.Interaction,
     pedido: str,
     cliente: discord.Member,
-    feito_por: discord.Member,
+    imagem: discord.Attachment | None = None,
+    feito_por: discord.Member | None = None,
     canal: discord.TextChannel | None = None,
 ):
-    if canal is None and ID_CANAL_ENTREGAS and interaction.guild:
-        canal_cfg = interaction.guild.get_channel(ID_CANAL_ENTREGAS)
-        if isinstance(canal_cfg, discord.TextChannel):
-            canal = canal_cfg
-    destino = canal or interaction.channel
-    if not isinstance(destino, discord.abc.Messageable):
-        await interaction.response.send_message(
-            "❌ Canal inválido para enviar a entrega.", ephemeral=True
-        )
+    if not interaction.guild:
+        await interaction.response.send_message("❌ Use este comando dentro do servidor.", ephemeral=True)
         return
+    extensao = EXTENSOES_IMAGEM.get((imagem.content_type or "").split(";")[0]) if imagem else None
+    if imagem and not extensao:
+        await interaction.response.send_message("❌ Anexe uma imagem (PNG, JPG, WEBP ou GIF).", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    destino = canal or interaction.guild.get_channel(ID_CANAL_ENTREGAS) or interaction.channel
+    feito_por = feito_por or interaction.user
 
-    await interaction.response.defer(ephemeral=canal is not None)
+    agora = datetime.now(timezone.utc)
     await init_db_loja()
-
-    agora = datetime.now(timezone.utc).isoformat()
-    mes = datetime.now(timezone.utc).strftime("%Y-%m")
+    async with aiosqlite.connect(DB_LOJA) as db:
+        async with db.execute(
+            "SELECT quantidade FROM tickets_mensais WHERE user_id = ? AND ano_mes = ?",
+            (cliente.id, agora.strftime("%Y-%m")),
+        ) as cursor:
+            row = await cursor.fetchone()
+    tickets = row[0] if row else 0
+    valores = {
+        "pedido": pedido[:300],
+        "cliente": cliente.mention,
+        "feito_por": feito_por.mention,
+        "tickets": str(tickets),
+        "mes": agora.strftime("%m/%Y"),
+        "fidelidade": "ʚїɞ Ativa • desconto liberado nos cupons"
+        if tickets >= META_TICKETS_MES
+        else f"⏳ {tickets}/{META_TICKETS_MES} tickets este mês",
+    }
+    try:
+        nome = f"entrega.{extensao}" if extensao else ""
+        envio = CANTINHO.mensagem("entrega", ENTREGA_PADRAO, valores, interaction.guild, interaction.user, nome)
+        if imagem:
+            envio["file"] = discord.File(io.BytesIO(await imagem.read()), filename=nome)
+        elif envio.get("embed") and not envio["embed"].image.url:
+            envio["embed"].set_image(url=IMAGEM_BANNER_FEEDBACK)
+        msg = await destino.send(**envio)
+    except discord.Forbidden:
+        await interaction.followup.send(f"❌ Não tenho permissão para postar em {destino.mention}.", ephemeral=True)
+        return
+    except (discord.HTTPException, ValueError) as e:
+        await interaction.followup.send(f"❌ Não consegui postar a entrega: {str(e)[:300]}", ephemeral=True)
+        return
 
     async with aiosqlite.connect(DB_LOJA) as db:
         await db.execute(
             "INSERT INTO entregas (pedido, cliente_id, feito_por_id, criado_em) VALUES (?, ?, ?, ?)",
-            (pedido, cliente.id, feito_por.id, agora),
+            (pedido, cliente.id, feito_por.id, agora.isoformat()),
         )
         await db.commit()
-        async with db.execute(
-            "SELECT quantidade FROM tickets_mensais WHERE user_id = ? AND ano_mes = ?",
-            (cliente.id, mes),
-        ) as cursor:
-            row = await cursor.fetchone()
-            tickets_mes = row[0] if row else 0
-
-    fidelidade_ativa = tickets_mes >= META_TICKETS_MES
-    status_fidelidade = (
-        "ʚїɞ Ativa • desconto liberado nos cupons"
-        if fidelidade_ativa
-        else f"⏳ `{tickets_mes}/{META_TICKETS_MES}` tickets este mês"
-    )
-
-    descricao = modelo_texto_2(
-        "ENTREGA",
-        "REALIZADA",
-        f"Obrigada por comprar na {NOME_LOJA}! Aqui estão os detalhes.",
-        [
-            f"Pedido: `{pedido}`",
-            f"Cliente: {cliente.mention}",
-            f"Feito por: {feito_por.mention}",
-            f"Fidelidade ({mes}): `{tickets_mes}` tickets no mês • {status_fidelidade}",
-            "Qualquer dúvida sobre sua entrega, abra um ticket de suporte.",
-        ],
-    )
-
-    embed = discord.Embed(
-        description=descricao,
-        color=COR_VERMELHO,
-    )
-    embed.set_image(url=IMAGEM_BANNER_FEEDBACK)
-
-    if canal is not None:
-        await destino.send(embed=embed)
-        await interaction.followup.send(
-            f"✅ Entrega registrada e enviada em {destino.mention}!",
-            ephemeral=True,
-        )
-    else:
-        await interaction.followup.send(embed=embed)
+    await interaction.followup.send(f"✅ Entrega postada: {msg.jump_url}", ephemeral=True)
 
 
 @bot.tree.command(
@@ -3273,28 +2612,11 @@ async def fechar_ticket(interaction: discord.Interaction):
         if match:
             cliente_id = int(match.group(1))
 
-    responsaveis_ids = list(dict.fromkeys(responsaveis_ticket.pop(canal.id, [])))
-    if not responsaveis_ids and cliente_id and cliente_id in ultimos_atendimentos:
-        resp_salvo = ultimos_atendimentos[cliente_id].get("responsavel_id")
-        if resp_salvo:
-            responsaveis_ids.append(int(resp_salvo))
-    if not responsaveis_ids:
-        responsaveis_ids.append(interaction.user.id)
-
-    await salvar_dados_avaliacao_ticket(
-        canal_id=canal.id,
-        guild_id=interaction.guild.id if interaction.guild else 0,
-        canal_nome=canal.name,
-        cliente_id=cliente_id,
-        responsaveis_ids=responsaveis_ids,
-    )
+    responsaveis_ticket.pop(canal.id, None)
 
     if cliente_id:
         try:
             cliente = await bot.fetch_user(cliente_id)
-            nome_guild = (
-                interaction.guild.name if interaction.guild else "servidor"
-            )
             await cliente.send(
                 embed=discord.Embed(
                     description=DESCRICAO_TRANSCRIPT_PV,
@@ -3302,10 +2624,6 @@ async def fechar_ticket(interaction: discord.Interaction):
                 ),
                 file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
                 view=_botao_transcript_site(),
-            )
-            await cliente.send(
-                embed=montar_embed_avalie_pv(canal.name, nome_guild),
-                view=AvaliacaoEstrelasView(canal.name, canal_id=canal.id),
             )
         except discord.Forbidden:
             print(
@@ -3357,11 +2675,6 @@ async def concluido(
 
     if isinstance(canal, discord.TextChannel):
         registrar_responsavel_ticket(canal.id, atendente.id)
-        ultimos_atendimentos[cliente.id] = {
-            "canal_id": canal.id,
-            "responsavel_id": atendente.id,
-        }
-
         novo_nome = canal.name if canal.name.startswith("✅") else f"✅-{canal.name}"
         categoria_destino = (
             interaction.guild.get_channel(ID_CATEGORIA_FINALIZADOS)
@@ -5306,11 +4619,11 @@ async def cmd_editar_painel_cor(
 
 
 # ==============================================================================
-# 📊 /statsfarm (pedidos pegos e avaliações de cada farm)
+# 📊 /statsfarm (pedidos pegos de cada farm)
 # ==============================================================================
 @bot.tree.command(
     name="statsfarm",
-    description="Mostra quantos pedidos cada farm pegou e quantas avaliações recebeu",
+    description="Mostra quantos pedidos cada farm pegou",
 )
 @app_commands.describe(farm="Farm específico (se vazio, mostra o ranking de todos)")
 async def cmd_stats_farm(
@@ -5320,16 +4633,13 @@ async def cmd_stats_farm(
     stats = await buscar_stats_farms()
 
     if farm is not None:
-        s = stats.get(farm.id, {"pedidos": 0, "avaliacoes": 0, "media": 0.0, "cinco": 0})
-        media = f"{s['media']:.2f}/5 ⭐" if s["avaliacoes"] else "sem avaliações"
+        s = stats.get(farm.id, {"pedidos": 0})
         descricao = modelo_texto_2(
             "STATS",
             "FARM",
             f"{farm.mention}",
             [
                 f"Pedidos pegos: `{s['pedidos']}`",
-                f"Avaliações: `{s['avaliacoes']}` (5 estrelas: `{s['cinco']}`)",
-                f"Média: `{media}`",
             ],
         )
     else:
@@ -5340,19 +4650,17 @@ async def cmd_stats_farm(
             )
             return
         ordenados = sorted(
-            stats.items(), key=lambda kv: (kv[1]["pedidos"], kv[1]["avaliacoes"]), reverse=True
+            stats.items(), key=lambda kv: kv[1]["pedidos"], reverse=True
         )[:25]
         linhas = []
         for pos, (farm_id, s) in enumerate(ordenados, start=1):
-            media = f" • média {s['media']:.2f}⭐" if s["avaliacoes"] else ""
             linhas.append(
-                f"`{pos:02d}`﹒<@{farm_id}>⠀﹕⠀**{s['pedidos']}** pedidos • "
-                f"**{s['avaliacoes']}** avaliações{media}"
+                f"`{pos:02d}`﹒<@{farm_id}>⠀﹕⠀**{s['pedidos']}** pedidos"
             )
         descricao = modelo_texto_2(
             "STATS",
             "FARMS",
-            "Ranking de pedidos pegos e avaliações recebidas.",
+            "Ranking de pedidos pegos.",
             linhas,
         )
 
@@ -6343,7 +5651,7 @@ IMAGENS_CONFIG: dict[str, tuple[str, str]] = {
     "pagamento": ("IMAGEM_BANNER_PAGAMENTO", "Pagamento confirmado (Pix)"),
     "exploracao": ("IMAGEM_BANNER_EXPLORACAO", "/exploracao"),
     "feedback": ("IMAGEM_BANNER_FEEDBACK", "Pedido finalizado / entrega"),
-    "feedback_galeria": ("IMAGEM_BANNER_FEEDBACK_GALERIA", "Feedbacks (galeria e 5 estrelas)"),
+    "feedback_galeria": ("IMAGEM_BANNER_FEEDBACK_GALERIA", "Banner do canal de feedback"),
     "pedido_script": ("IMAGEM_BANNER_PEDIDO_SCRIPT", "Pedido script"),
     "pedido_manual": ("IMAGEM_BANNER_PEDIDO_MANUAL", "Pedido manual"),
     "regras_servidor": ("IMAGEM_BANNER_REGRAS_SERVIDOR", "Regras do servidor"),
@@ -6364,9 +5672,7 @@ CAMPOS_CANTINHO = [
     dict(chave='cargo_manual', rotulo='Cargo Manual', grupo='Pedidos e farms', tipo='cargo', vars=['ID_CARGO_EQUIPE_MANUAL']),
     dict(chave='cargo_farm', rotulo='Cargo Farm', grupo='Pedidos e farms', tipo='cargo', vars=['ID_CARGO_FARM', 'IDS_CARGOS_FARMS']),
     dict(chave='emoji_assumir', rotulo='Emoji de assumir pedido', grupo='Pedidos e farms', tipo='emoji', vars=['EMOJI_REACAO_PEDIDO', 'ID_EMOJI_REACAO_PEDIDO']),
-    dict(chave='forum_farms', rotulo='Fórum dos tópicos de farm', grupo='Pedidos e farms', tipo='forum', vars=['ID_FORUM_PEDIDOS_FINALIZADOS']),
     dict(chave='canal_feedback', rotulo='Canal de feedback', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_FEEDBACK'], ajuda='O /feedback manda o cliente para cá'),
-    dict(chave='canal_5estrelas', rotulo='Canal das avaliações 5 estrelas', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_FEEDBACK_5_ESTRELAS']),
     dict(chave='canal_entregas', rotulo='Canal de entregas', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_ENTREGAS']),
     dict(chave='cargo_owner', rotulo='Cargo da dona', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_OWNER']),
     dict(chave='cargo_adm', rotulo='Cargo de administração', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_ADM'], ajuda='Entra nos tickets e é marcado quando um abre'),
@@ -6423,6 +5729,7 @@ def _padroes_cantinho(guild: discord.Guild) -> dict:
                 {"rotulo": "Abrir suporte", "emoji": "", "acao": "suporte", "estilo": "cinza"}])},
             {"nome": "Vantagens do boost", "msg": embed_para_msg(montar_embed_seja_boost())},
         ],
+        "entrega": ENTREGA_PADRAO,
     }
 
 
