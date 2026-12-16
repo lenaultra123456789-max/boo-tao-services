@@ -526,7 +526,8 @@ class Cantinho:
             quem = g.get_member(_int(a.get("por"))) or g.me
             ctx = contexto(g, quem)
             if a.get("tipo") == "testar":  # valores de exemplo para as mensagens de comando
-                ctx = {"pedido": "10 giros", "cliente": quem.mention, "feito_por": quem.mention} | ctx
+                ctx = {"pedido": "10 giros", "cliente": quem.mention, "feito_por": quem.mention,
+                       "tickets": "1", "fidelidade": "⏳ `1/3` tickets este mês", "mes": time.strftime("%Y-%m")} | ctx
             m = await canal.send(**montar(a["msg"], ctx),
                                  allowed_mentions=mencoes(a["msg"], everyone=a.get("tipo") == "enviar"))
             return {"id": a["id"], "ok": True, "link": m.jump_url}

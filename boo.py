@@ -2565,12 +2565,20 @@ async def fechar_ticket(interaction: discord.Interaction):
         canal, int(_m.group(1)) if _m else None, interaction.user, conteudo_bytes
     )
 
+    def _arquivo_transcript() -> dict:
+        # o arquivo só vai junto quando o site não guardou o transcript
+        if link_transcript_site and link_transcript_site.startswith("https://"):
+            return {}
+        return {"file": discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo)}
+
     def _botao_transcript_site():
         if not link_transcript_site or not link_transcript_site.startswith("https://"):
             return discord.utils.MISSING
         v = discord.ui.View(timeout=None)
         v.add_item(discord.ui.Button(label=TX("fechar_ticket._botao_transcript_site:botao:64f579dc", "Ver transcript no site"), emoji="🌐",
                                      style=discord.ButtonStyle.link, url=link_transcript_site))
+        baixar = link_transcript_site + ("&" if "?" in link_transcript_site else "?") + "baixar=1"
+        v.add_item(discord.ui.Button(label=TX("fechar_ticket._botao_transcript_site:botao:f4040680", "Baixar"), emoji="📥", style=discord.ButtonStyle.link, url=baixar))
         return v
 
     canal_logs = (
@@ -2579,7 +2587,7 @@ async def fechar_ticket(interaction: discord.Interaction):
     if isinstance(canal_logs, discord.TextChannel):
         await canal_logs.send(
             content=TX("fechar_ticket:resposta:931165d1", f"📄 Transcript de **#{canal.name}** (fechado por {interaction.user.mention})", nome_do_canal=canal.name, user=interaction.user.mention),
-            file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
+            **_arquivo_transcript(),
             view=_botao_transcript_site(),
         )
 
@@ -2599,7 +2607,7 @@ async def fechar_ticket(interaction: discord.Interaction):
                     description=TX("fechar_ticket:descricao:bad4b36d", DESCRICAO_TRANSCRIPT_PV),
                     color=TXC("fechar_ticket:cor:1", COR_VERMELHO),
                 ),
-                file=discord.File(io.BytesIO(conteudo_bytes), filename=nome_arquivo),
+                **_arquivo_transcript(),
                 view=_botao_transcript_site(),
             )
         except discord.Forbidden:
@@ -5839,6 +5847,7 @@ TEXTOS_CANTINHO = [
     {'k': 'fechar_ticket:resposta:66f004f9', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'❌ Este comando só pode ser usado dentro de um canal de ticket!'", 'v': []},
     {'k': 'fechar_ticket:resposta:7b3ca906', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'🔒 Gerando transcript e fechando o ticket em 3 segundos...'", 'v': []},
     {'k': 'fechar_ticket._botao_transcript_site:botao:64f579dc', 'g': '/fechar', 'p': 'botao', 'e': 0, 'x': "'Ver transcript no site'", 'v': []},
+    {'k': 'fechar_ticket._botao_transcript_site:botao:f4040680', 'g': '/fechar', 'p': 'botao', 'e': 0, 'x': "'Baixar'", 'v': []},
     {'k': 'fechar_ticket:resposta:931165d1', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "f'📄 Transcript de **#{{nome_do_canal}}** (fechado por {{user}})'", 'v': ['nome_do_canal', 'user']},
     {'k': 'fechar_ticket:descricao:bad4b36d', 'g': '/fechar', 'p': 'descricao', 'e': 1, 'x': 'DESCRICAO_TRANSCRIPT_PV', 'v': []},
     {'k': 'fechar_ticket:cor:1', 'g': '/fechar', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
