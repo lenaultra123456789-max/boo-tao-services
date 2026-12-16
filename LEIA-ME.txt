@@ -1,0 +1,7 @@
+BOO TAO - atualização
+
+1. Extraia o zip. No GitHub da Boo, envie JUNTOS o boo.py e o cantinho.py (substituem os atuais).
+2. O requirements.txt precisa ter discord.py>=2.6, aiosqlite e aiohttp.
+3. Na Vertra, faça um deploy novo do projeto da Boo (só reiniciar pode usar a cópia antiga).
+4. O texto do /entrega fica no site: Cantinho Boo > Entrega, e as cores em Cantinho Boo > Cores. Para as duas aparecerem,
+   suba também o zip 1 no bot da Damselette.

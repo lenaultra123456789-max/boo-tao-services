@@ -1354,7 +1354,7 @@ class BooTaoBot(commands.Bot):
         intents.message_content = True
         intents.members = True
         intents.reactions = True
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(command_prefix="!", intents=intents, max_messages=5000)
 
     async def setup_hook(self):
         await init_db_loja()
@@ -2196,22 +2196,42 @@ async def cmd_painel_cargos_farm(
     )
 
 
+# texto de antes, só para reconhecer quem já tinha salvado ele no site e trocar pelo novo
+ENTREGA_ANTIGA = modelo_texto_2(
+    "ENTREGA",
+    "REALIZADA",
+    f"Obrigada por comprar na {NOME_LOJA}! Aqui estão os detalhes.",
+    [
+        "Pedido: `{pedido}`",
+        "Cliente: {cliente}",
+        "Feito por: {feito_por}",
+        "Fidelidade ({mes}): `{tickets}` tickets no mês • {fidelidade}",
+        "Qualquer dúvida sobre sua entrega, abra um ticket de suporte.",
+    ],
+)
+# título novo no lugar das duas primeiras linhas, e sem a linha da fidelidade
 ENTREGA_PADRAO = embed_para_msg(
     discord.Embed(
-        description=modelo_texto_2(
-            "ENTREGA",
-            "REALIZADA",
-            f"Obrigada por comprar na {NOME_LOJA}! Aqui estão os detalhes.",
-            [
-                "Pedido: `{pedido}`",
-                "Cliente: {cliente}",
-                "Feito por: {feito_por}",
-                "Fidelidade ({mes}): `{tickets}` tickets no mês • {fidelidade}",
-                "Qualquer dúvida sobre sua entrega, abra um ticket de suporte.",
-            ],
-        )
+        description="**爱⠀﹒⠀<a:v_bow:1580280726841204846>  ⠀﹒⠀𝓝ew  delivery.⠀﹒⠀<a:e_red_noodle:1558939792224297080>\n"
+        + "\n".join(linha for linha in ENTREGA_ANTIGA.split("\n")[2:] if "{fidelidade}" not in linha)
     )
 )
+
+
+def _msg_entrega() -> dict:
+    """O texto salvo no site, sem a fidelidade que existia antes."""
+    msg = CANTINHO.secao("entrega").get("msg")
+    if not msg or (msg.get("embed") or {}).get("descricao") == ENTREGA_ANTIGA:
+        return ENTREGA_PADRAO
+    msg = json.loads(json.dumps(msg))
+    texto = (msg.get("embed") or {}).get("descricao") or ""
+    if texto:
+        msg["embed"]["descricao"] = "\n".join(
+            linha for linha in texto.split("\n") if "{fidelidade}" not in linha and "{tickets}" not in linha
+        )
+    return msg
+
+
 EXTENSOES_IMAGEM = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 
 
@@ -2242,28 +2262,10 @@ async def cmd_entrega(
     destino = canal or interaction.guild.get_channel(ID_CANAL_ENTREGAS) or interaction.channel
     feito_por = feito_por or interaction.user
 
-    agora = datetime.now(timezone.utc)
-    await init_db_loja()
-    async with aiosqlite.connect(DB_LOJA) as db:
-        async with db.execute(
-            "SELECT quantidade FROM tickets_mensais WHERE user_id = ? AND ano_mes = ?",
-            (cliente.id, agora.strftime("%Y-%m")),
-        ) as cursor:
-            row = await cursor.fetchone()
-    tickets = row[0] if row else 0
-    valores = {
-        "pedido": pedido[:300],
-        "cliente": cliente.mention,
-        "feito_por": feito_por.mention,
-        "tickets": str(tickets),
-        "mes": agora.strftime("%m/%Y"),
-        "fidelidade": "ʚїɞ Ativa • desconto liberado nos cupons"
-        if tickets >= META_TICKETS_MES
-        else f"⏳ {tickets}/{META_TICKETS_MES} tickets este mês",
-    }
+    valores = {"pedido": pedido[:300], "cliente": cliente.mention, "feito_por": feito_por.mention}
     try:
         nome = f"entrega.{extensao}" if extensao else ""
-        envio = CANTINHO.mensagem("entrega", ENTREGA_PADRAO, valores, interaction.guild, interaction.user, nome)
+        envio = CANTINHO.mensagem(_msg_entrega(), valores, interaction.guild, interaction.user, nome)
         if imagem:
             envio["file"] = discord.File(io.BytesIO(await imagem.read()), filename=nome)
         elif envio.get("embed") and not envio["embed"].image.url:
@@ -2276,10 +2278,11 @@ async def cmd_entrega(
         await interaction.followup.send(f"❌ Não consegui postar a entrega: {str(e)[:300]}", ephemeral=True)
         return
 
+    await init_db_loja()
     async with aiosqlite.connect(DB_LOJA) as db:
         await db.execute(
             "INSERT INTO entregas (pedido, cliente_id, feito_por_id, criado_em) VALUES (?, ?, ?, ?)",
-            (pedido, cliente.id, feito_por.id, agora.isoformat()),
+            (pedido, cliente.id, feito_por.id, datetime.now(timezone.utc).isoformat()),
         )
         await db.commit()
     await interaction.followup.send(f"✅ Entrega postada: {msg.jump_url}", ephemeral=True)
@@ -3966,6 +3969,26 @@ CARGOS_CORES: list[tuple[int, str]] = list(CARGOS_CORES_PADRAO)
 EMOJIS_CORES: dict[str, str] = dict(EMOJIS_CORES_PADRAO)
 
 MAX_CORES_MENU = 25  # limite do Discord para opções de um menu
+GRUPOS_CORES = (1, 2, 3)  # cada grupo é um embed com o próprio menu
+MAX_CORES = MAX_CORES_MENU * len(GRUPOS_CORES)
+GRUPO_DA_COR: dict[int, int] = {}  # cargo -> grupo
+
+
+def cores_do_grupo(grupo: int) -> list[tuple[int, str]]:
+    return [(i, nome) for i, nome in CARGOS_CORES if GRUPO_DA_COR.get(i, 1) == grupo][:MAX_CORES_MENU]
+
+
+def grupo_com_vaga(pedido: int = 0) -> int:
+    """Grupo pedido, ou o primeiro com espaço."""
+    if pedido in GRUPOS_CORES:
+        if len(cores_do_grupo(pedido)) >= MAX_CORES_MENU:
+            raise ValueError(f"O embed Cores {pedido} já tem {MAX_CORES_MENU} cores. Escolha outro.")
+        return pedido
+    livre = next((g for g in GRUPOS_CORES if len(cores_do_grupo(g)) < MAX_CORES_MENU), 0)
+    if not livre:
+        raise ValueError(f"O painel já tem {MAX_CORES} cores, que é o máximo. Tire alguma antes.")
+    return livre
+
 
 DESCRICAO_CORES_1 = modelo_texto_1(
     "CORES",
@@ -3998,6 +4021,9 @@ async def init_db_cores():
             )
             """
         )
+        cur = await db.execute("PRAGMA table_info(cores_cargos)")
+        if "grupo" not in {c[1] for c in await cur.fetchall()}:
+            await db.execute("ALTER TABLE cores_cargos ADD COLUMN grupo INTEGER NOT NULL DEFAULT 1")
         cur = await db.execute("SELECT COUNT(*) FROM cores_cargos")
         (total,) = await cur.fetchone()
         if total == 0:
@@ -4009,16 +4035,18 @@ async def init_db_cores():
                 )
         await db.commit()
         cur = await db.execute(
-            "SELECT cargo_id, nome, emoji FROM cores_cargos ORDER BY ordem, cargo_id"
+            "SELECT cargo_id, nome, emoji, grupo FROM cores_cargos ORDER BY ordem, cargo_id"
         )
         rows = await cur.fetchall()
 
     CARGOS_CORES[:] = [(r[0], r[1]) for r in rows]
     EMOJIS_CORES.clear()
     EMOJIS_CORES.update({r[1]: r[2] for r in rows})
+    GRUPO_DA_COR.clear()
+    GRUPO_DA_COR.update({r[0]: r[3] for r in rows})
 
 
-async def salvar_cor_db(cargo_id: int, nome: str, emoji: str):
+async def salvar_cor_db(cargo_id: int, nome: str, emoji: str, grupo: int = 1):
     async with aiosqlite.connect(DB_LOJA) as db:
         cur = await db.execute(
             "SELECT 1 FROM cores_cargos WHERE cargo_id = ?", (cargo_id,)
@@ -4034,9 +4062,9 @@ async def salvar_cor_db(cargo_id: int, nome: str, emoji: str):
             )
             (ordem,) = await cur.fetchone()
             await db.execute(
-                "INSERT INTO cores_cargos (cargo_id, nome, emoji, ordem) "
-                "VALUES (?, ?, ?, ?)",
-                (cargo_id, nome, emoji, ordem),
+                "INSERT INTO cores_cargos (cargo_id, nome, emoji, ordem, grupo) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (cargo_id, nome, emoji, ordem, grupo),
             )
         await db.commit()
     await init_db_cores()
@@ -4108,7 +4136,7 @@ async def cmd_limpar_cores(interaction: discord.Interaction):
     texto += f"✅ {ok} painel(is) atualizado(s)."
     if falhas:
         texto += f"\n⚠️ {falhas} painel(is) não consegui atualizar."
-    texto += f"\n📊 Cores no menu: {len(CARGOS_CORES)}/25"
+    texto += f"\n📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES}"
     await interaction.followup.send(texto, ephemeral=True)
 
 
@@ -4196,35 +4224,58 @@ def emoji_valido(emoji: str) -> bool:
 # ------------------------------------------------------------------------------
 # Menu / view do painel
 # ------------------------------------------------------------------------------
-# Os três embeds do painel. Dá para mudar tudo no site, em Cantinho Boo > Cores.
+# O painel: um texto em cima e três embeds de cores. Dá para mudar no site, em Cantinho Boo > Cores.
 LINHA_COR_PADRAO = "*❜*<:v_lacinho:1580280717093503148> ⠀﹒⠀{cor}"
+MENUS_PADRAO = ["✿ ﹒ escolha a cor do seu nome", "✿ ﹒ mais cores", "✿ ﹒ mais cores ainda"]
 CORES_PADRAO = [
     {"cor": "#e62e2e", "descricao": DESCRICAO_CORES_1},
     {"cor": "#e62e2e", "descricao": "{cores}"},
-    {
-        "cor": "#e62e2e",
-        "descricao": modelo_texto_1(
-            "AJUDA",
-            "COMO USAR",
-            "Escolha sua cor no menu aqui embaixo.",
-            "Para tirar a cor, escolha a mesma cor de novo.",
-        ),
-    },
+    {"cor": "#e62e2e", "descricao": "{cores}"},
+    {"cor": "#e62e2e", "descricao": "{cores}"},
 ]
+
+
+def texto_do_menu(grupo: int) -> str:
+    textos = CANTINHO.secao("cores").get("menus") or []
+    texto = textos[grupo - 1].strip() if len(textos) >= grupo else ""
+    return (texto or MENUS_PADRAO[grupo - 1])[:150]
+
+
+def _textos_cores(cfg: dict) -> list[dict]:
+    salvos = cfg.get("embeds") or []
+    if len(salvos) == 4:
+        return salvos
+    textos = list(CORES_PADRAO)
+    if salvos:  # salvo antes de existirem os três grupos
+        textos[0] = salvos[0]
+        if len(salvos) > 1 and "{cores}" in (salvos[1].get("descricao") or ""):
+            textos[1] = salvos[1]
+    return textos
 
 
 def montar_embeds_cores() -> list[discord.Embed]:
     cfg = CANTINHO.secao("cores")
-    linha = cfg.get("linha") or LINHA_COR_PADRAO
-    lista = "\n".join(linha.replace("{cor}", f"<@&{cargo_id}>") for cargo_id, _ in CARGOS_CORES)
+    textos = _textos_cores(cfg)
     guild = CANTINHO.guild()
-    ctx = {"cores": lista, "servidor": guild.name if guild else NOME_LOJA}
-    # o Discord recusa mensagem sem nenhum embed, então o texto padrão entra se tudo estiver vazio
-    return CANTINHO.embeds(cfg.get("embeds") or CORES_PADRAO, ctx) or CANTINHO.embeds(CORES_PADRAO, ctx)
+    servidor = guild.name if guild else NOME_LOJA
+
+    def montar_tudo(linha: str) -> list[discord.Embed]:
+        embeds = CANTINHO.embeds(textos[:1], {"servidor": servidor})
+        for grupo in GRUPOS_CORES:
+            lista = "\n".join(linha.replace("{cor}", f"<@&{i}>") for i, _ in cores_do_grupo(grupo))
+            if lista:
+                embeds += CANTINHO.embeds([textos[grupo]], {"cores": lista, "servidor": servidor})
+        return embeds
+
+    embeds = montar_tudo(cfg.get("linha") or LINHA_COR_PADRAO)
+    if sum(len(e) for e in embeds) > 6000:
+        embeds = montar_tudo("{cor}")  # muitas cores: sem enfeite, para caber no limite do Discord
+    # o Discord recusa mensagem sem nenhum embed
+    return embeds or CANTINHO.embeds(CORES_PADRAO[:1], {"servidor": servidor})
 
 
 async def criar_cargo_cor(
-    guild: discord.Guild, nome: str, emoji: str, cor: str, no_painel: bool, quem: str
+    guild: discord.Guild, nome: str, emoji: str, cor: str, no_painel: bool, quem: str, grupo: int = 0
 ) -> discord.Role:
     """Cria o cargo e já coloca no menu. ValueError traz o aviso para mostrar."""
     nome, emoji, cor_obj = nome.strip().lower(), emoji.strip(), parse_cor_hex(cor)
@@ -4236,8 +4287,8 @@ async def criar_cargo_cor(
         raise ValueError("Cor inválida. Use um hex como `#FFB38A`.")
     if any(n.lower() == nome for _, n in CARGOS_CORES):
         raise ValueError(f"Já existe uma cor chamada {nome} no painel.")
-    if no_painel and len(CARGOS_CORES) >= MAX_CORES_MENU:
-        raise ValueError(f"O menu já está com {MAX_CORES_MENU} cores, que é o limite do Discord. Tire alguma antes.")
+    if no_painel:
+        grupo = grupo_com_vaga(grupo)
     cargo = await guild.create_role(
         name=nome_cargo_cor(emoji, nome), colour=cor_obj, permissions=discord.Permissions.none(),
         reason=f"Cor criada por {quem}",
@@ -4250,13 +4301,13 @@ async def criar_cargo_cor(
         except discord.HTTPException:
             pass
     if no_painel:
-        await salvar_cor_db(cargo.id, nome, emoji)
+        await salvar_cor_db(cargo.id, nome, emoji, grupo)
     return cargo
 
 
 def _lista_cores_site(guild: discord.Guild) -> list[dict]:
     return [
-        {"id": str(i), "nome": nome, "emoji": EMOJIS_CORES.get(nome, "✿"), "hex": str(r.color) if (r := guild.get_role(i)) else ""}
+        {"id": str(i), "nome": nome, "emoji": EMOJIS_CORES.get(nome, "✿"), "grupo": GRUPO_DA_COR.get(i, 1), "hex": str(r.color) if (r := guild.get_role(i)) else ""}
         for i, nome in CARGOS_CORES
     ]
 
@@ -4273,7 +4324,7 @@ async def _acao_cores_site(guild: discord.Guild, a: dict) -> str:
         await salvar_painel_cores(msg.id, msg.channel.id)
         return msg.jump_url
     if a["fazer"] == "criar":
-        await criar_cargo_cor(guild, a["nome"], a["emoji"], a["cor"], True, "site")
+        await criar_cargo_cor(guild, a["nome"], a["emoji"], a["cor"], True, "site", int(a.get("grupo") or 0))
     elif a["fazer"] == "remover":
         await remover_cor_db(int(a.get("cargo") or 0))
     await atualizar_paineis_cores()
@@ -4281,22 +4332,23 @@ async def _acao_cores_site(guild: discord.Guild, a: dict) -> str:
 
 
 class CoresSelect(discord.ui.Select):
-    def __init__(self):
+    def __init__(self, grupo: int = 1):
         options = [
             discord.SelectOption(
                 label=nome_padrao_cor(nome),
                 value=str(cargo_id),
             )
-            for cargo_id, nome in CARGOS_CORES[:MAX_CORES_MENU]
+            for cargo_id, nome in cores_do_grupo(grupo)
         ]
         if not options:  # o Discord não aceita menu vazio
             options = [discord.SelectOption(label="Nenhuma cor criada ainda", value="0")]
         super().__init__(
-            placeholder="✿ ﹒ escolha a cor do seu nome",
+            placeholder=texto_do_menu(grupo),
             min_values=1,
             max_values=1,
             options=options,
-            custom_id="select_cores_damselette",
+            # o primeiro mantém o nome antigo para os painéis já enviados continuarem funcionando
+            custom_id="select_cores_damselette" if grupo == 1 else f"select_cores_boo_{grupo}",
         )
 
     async def callback(self, interaction: discord.Interaction):
@@ -4342,7 +4394,8 @@ class CoresSelect(discord.ui.Select):
 class CoresView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
-        self.add_item(CoresSelect())
+        for grupo in [g for g in GRUPOS_CORES if cores_do_grupo(g)] or [1]:
+            self.add_item(CoresSelect(grupo))
 
 
 # ------------------------------------------------------------------------------
@@ -4397,13 +4450,16 @@ async def cmd_cores(
     nome="Nome da cor (ex: pêssego)",
     emoji="Emoji da cor (emoji normal, ex: 🍑)",
     cor="Código hex da cor (ex: #FFB38A)",
+    embed="Em qual embed de cores entra (se vazio, o primeiro com vaga)",
     adicionar_ao_painel="Adicionar já no painel /cores e atualizar os painéis enviados (padrão: sim)",
 )
+@app_commands.choices(embed=[app_commands.Choice(name=f"Cores {g}", value=g) for g in GRUPOS_CORES])
 async def cmd_criar_cor(
     interaction: discord.Interaction,
     nome: str,
     emoji: str,
     cor: str,
+    embed: int = 0,
     adicionar_ao_painel: bool = True,
 ):
     guild = interaction.guild
@@ -4415,7 +4471,7 @@ async def cmd_criar_cor(
 
     await interaction.response.defer(ephemeral=True)
     try:
-        cargo = await criar_cargo_cor(guild, nome, emoji, cor, adicionar_ao_painel, str(interaction.user))
+        cargo = await criar_cargo_cor(guild, nome, emoji, cor, adicionar_ao_painel, str(interaction.user), embed)
     except ValueError as e:
         await interaction.followup.send(f"❌ {e}", ephemeral=True)
         return
@@ -4573,12 +4629,10 @@ async def cmd_editar_painel_cor(
 
     if acao.value == "adicionar":
         existente = next((n for cid, n in CARGOS_CORES if cid == cargo.id), None)
-        if existente is None and len(CARGOS_CORES) >= MAX_CORES_MENU:
-            await interaction.followup.send(
-                f"❌ O menu já está com {MAX_CORES_MENU} cores (limite do Discord). "
-                "Remova alguma antes.",
-                ephemeral=True,
-            )
+        try:
+            grupo = GRUPO_DA_COR.get(cargo.id) or grupo_com_vaga()
+        except ValueError as e:
+            await interaction.followup.send(f"❌ {e}", ephemeral=True)
             return
 
         nome_final = (
@@ -4604,7 +4658,7 @@ async def cmd_editar_painel_cor(
             )
             return
 
-        await salvar_cor_db(cargo.id, nome_final, emoji_final)
+        await salvar_cor_db(cargo.id, nome_final, emoji_final, grupo)
         verbo = "atualizada" if existente else "adicionada"
         linhas.append(f"🎨 Cor {cargo.mention} {verbo}: {nome_padrao_cor(nome_final)}")
 
@@ -4631,7 +4685,7 @@ async def cmd_editar_painel_cor(
         )
     if falhas:
         linhas.append(f"⚠️ {falhas} painel(is) não consegui atualizar.")
-    linhas.append(f"📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES_MENU}")
+    linhas.append(f"📊 Cores no menu: {len(CARGOS_CORES)}/{MAX_CORES}")
 
     await interaction.followup.send(
         "\n".join(linhas),
@@ -5752,7 +5806,8 @@ def _padroes_cantinho(guild: discord.Guild) -> dict:
             {"nome": "Vantagens do boost", "msg": embed_para_msg(montar_embed_seja_boost())},
         ],
         "entrega": ENTREGA_PADRAO,
-        "cores": {"embeds": CORES_PADRAO, "linha": LINHA_COR_PADRAO, "lista": _lista_cores_site(guild)},
+        "cores": {"embeds": CORES_PADRAO, "linha": LINHA_COR_PADRAO, "menus": MENUS_PADRAO, "lista": _lista_cores_site(guild)},
+        "entrega_antiga": ENTREGA_ANTIGA,
     }
 
 

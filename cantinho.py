@@ -3,7 +3,8 @@ Cantinho: liga o bot ao site da DS (o mesmo arquivo vai nos 3 bots).
 
 O que ele faz no bot:
   - recebe do site o servidor, canais, cargos, imagens e textos (no lugar dos /definir_*)
-  - entrada e saída, boost, cargo automático, troca de foto (antes e depois)
+  - entrada e saída, boost e cargo automático
+  - logs de foto, apelido, mensagens apagadas e editadas (tickets ficam de fora)
   - comandos personalizados e modelos (embed ou container, botões dentro ou fora)
   - manda os transcripts para o cantinho certo
   - sorteios montados pelo site (só nos bots com sorteio=True)
@@ -271,7 +272,7 @@ class Cantinho:
     """
 
     def __init__(self, bot, g: dict, campos: list, *, padroes=None, guild_padrao="",
-                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, foto=False, extra=None):
+                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, extra=None):
         self.bot, self.g, self.campos = bot, g, campos
         self.padroes_fn = padroes or (lambda guild: {})
         self.guild_padrao = guild_padrao
@@ -279,7 +280,6 @@ class Cantinho:
         self.transporte = transporte
         self.sorteio = sorteio
         self.extra = extra  # ações próprias do bot, pedidas pelo site (ex.: cores)
-        self.foto_padrao = foto  # aviso de troca de foto já ligado de fábrica
         self._sujos: set[str] = set()  # sorteios com o contador do botão para atualizar
         self.cfg: dict = {}
         self.versao = -1
@@ -318,6 +318,8 @@ class Cantinho:
             ("on_interaction", self._ao_clicar), ("on_message", self._ao_mensagem),
             ("on_member_join", self._ao_entrar), ("on_member_remove", self._ao_sair),
             ("on_member_update", self._ao_mudar_membro), ("on_user_update", self._ao_mudar_usuario),
+            ("on_raw_message_edit", self._ao_editar), ("on_raw_message_delete", self._ao_apagar),
+            ("on_raw_bulk_message_delete", self._ao_apagar_varias),
         ):
             self.bot.add_listener(fn, nome)
         self._tarefa = asyncio.create_task(self._laco())
@@ -381,7 +383,7 @@ class Cantinho:
         info = {
             "bot": {"nome": b.user.name, "av": b.user.display_avatar.url, "id": str(b.user.id)},
             "guilds": [{"id": str(x.id), "nome": x.name} for x in b.guilds][:50],
-            "tem_sorteio": self.sorteio, "foto_padrao": self.foto_padrao, "sorteios": self._lista_sorteios() if self.sorteio else [],
+            "tem_sorteio": self.sorteio, "sorteios": self._lista_sorteios() if self.sorteio else [],
             "guild": None, "avisos": list(self.avisos.values()),
             "nativos": sorted(c.name for c in b.tree.get_commands()),
             "campos": [{k: c.get(k) for k in ("chave", "rotulo", "grupo", "tipo", "ajuda")}
@@ -460,8 +462,7 @@ class Cantinho:
             quem = g.get_member(_int(a.get("por"))) or g.me
             ctx = contexto(g, quem)
             if a.get("tipo") == "testar":  # valores de exemplo para as mensagens de comando
-                ctx = {"pedido": "10 giros", "cliente": quem.mention, "feito_por": quem.mention, "mes": "12/2026",
-                       "tickets": "1", "fidelidade": "⏳ 1/3 tickets este mês"} | ctx
+                ctx = {"pedido": "10 giros", "cliente": quem.mention, "feito_por": quem.mention} | ctx
             m = await canal.send(**montar(a["msg"], ctx),
                                  allowed_mentions=mencoes(a["msg"], everyone=a.get("tipo") == "enviar"))
             return {"id": a["id"], "ok": True, "link": m.jump_url}
@@ -485,9 +486,9 @@ class Cantinho:
             print(f"[Cantinho] Não consegui guardar o transcript no site: {erro_legivel(e)}")
             return None
 
-    def mensagem(self, secao: str, padrao: dict, extra: dict, guild, membro, arquivo: str = "") -> dict:
+    def mensagem(self, msg: dict, extra: dict, guild, membro, arquivo: str = "") -> dict:
         """Mensagem editável no site usada por um comando. arquivo = nome da imagem anexada, que vai dentro dela."""
-        msg = json.loads(json.dumps(self.secao(secao).get("msg") or padrao))
+        msg = json.loads(json.dumps(msg))
         ctx = contexto(guild, membro) | extra
         if arquivo:
             link = f"attachment://{arquivo}"
@@ -556,6 +557,8 @@ class Cantinho:
             await self._cargo_automatico(depois)  # aceitou as regras do servidor
         if antes.premium_since is None and depois.premium_since is not None:
             await self._boost(depois)
+        if antes.nick != depois.nick:
+            await self._nome(depois, "Trocou o apelido", antes.nick, depois.nick)
         if antes.guild_avatar != depois.guild_avatar:
             await self._foto(depois, antes.guild_avatar or depois.avatar, depois.guild_avatar or depois.avatar)
 
@@ -571,13 +574,36 @@ class Cantinho:
         m = g.get_member(depois.id) if g else None
         if m and antes.avatar != depois.avatar:
             await self._foto(m, antes.avatar, depois.avatar)
+        if m and antes.global_name != depois.global_name:
+            await self._nome(m, "Trocou o nome de exibição", antes.global_name or antes.name, depois.global_name or depois.name)
+
+    # ---- logs: foto, apelido, mensagens apagadas e editadas
+    def _registra(self, o_que: str) -> bool:
+        mod = self.secao("moderacao")
+        # configuração salva antes de existirem os logs novos: começa com tudo ligado
+        return bool(mod.get(o_que, True)) if "apagadas" in mod else True
+
+    def _canal_log(self, guild):
+        c = guild.get_channel(_int(self.secao("moderacao").get("canal_foto")) or _int(self.g.get("ID_CANAL_LOGS")))
+        return c if isinstance(c, discord.TextChannel) else None
+
+    def _embed_log(self, titulo: str, quem=None) -> discord.Embed:
+        e = discord.Embed(title=titulo, color=_cor(self.g.get("COR_CANTINHO")), timestamp=discord.utils.utcnow())
+        if quem:
+            e.set_footer(text=f"ID {quem.id}", icon_url=quem.display_avatar.url)
+        return e
+
+    async def _logar(self, guild, embeds, arquivos=()):
+        canal = self._canal_log(guild)
+        if not canal:
+            return
+        try:
+            await canal.send(embeds=embeds, files=list(arquivos), allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as e:
+            print(f"[Cantinho] Logs: {erro_legivel(e)}")
 
     async def _foto(self, m: discord.Member, velha, nova):
-        mod = self.secao("moderacao")
-        if not mod.get("foto", self.foto_padrao) or m.bot:
-            return
-        canal = m.guild.get_channel(_int(mod.get("canal_foto")) or _int(self.g.get("ID_CANAL_LOGS")))
-        if not isinstance(canal, discord.TextChannel):
+        if m.bot or not self._registra("foto") or not self._canal_log(m.guild):
             return
         arquivos, linhas = [], []
         for nome, foto in (("antes", velha), ("depois", nova)):
@@ -592,16 +618,109 @@ class Cantinho:
                 linhas.append(f"**{nome.capitalize()}:** {'à esquerda' if nome == 'antes' else 'à direita'}")
             except (discord.HTTPException, ValueError):
                 linhas.append(f"**{nome.capitalize()}:** não consegui baixar a foto")
-        cor = _cor(mod.get("cor_foto") or self.g.get("COR_CANTINHO"))
-        # dois embeds com o mesmo link viram uma galeria lado a lado
-        embeds = [discord.Embed(color=cor, url="https://discord.com").set_image(url=f"attachment://{a.filename}")
-                  for a in arquivos] or [discord.Embed(color=cor)]
-        embeds[0].title = "Trocou de foto"
-        embeds[0].description = f"{m.mention} (`{m.id}`)\n" + "\n".join(linhas)
+        e = self._embed_log("Trocou de foto", m)
+        e.url = "https://discord.com"  # dois embeds com o mesmo link viram uma galeria lado a lado
+        e.description = f"{m.mention}\n" + "\n".join(linhas)
+        embeds = [e]
+        for k, a in enumerate(arquivos):
+            if k:
+                embeds.append(discord.Embed(url=e.url, color=e.color))
+            embeds[k].set_image(url=f"attachment://{a.filename}")
+        await self._logar(m.guild, embeds, arquivos)
+
+    async def _nome(self, m: discord.Member, titulo: str, antes, depois):
+        if m.bot or not self._registra("apelido"):
+            return
+        e = self._embed_log(titulo, m)
+        e.description = m.mention
+        limpo = lambda t: discord.utils.escape_markdown(t)[:1000] if t else "*sem apelido*"
+        e.add_field(name="Antes", value=limpo(antes)).add_field(name="Depois", value=limpo(depois))
+        await self._logar(m.guild, [e])
+
+    def _canal_fora(self, canal) -> bool:
+        """Tickets nunca entram nos logs, porque é lá que fica a ficha de login do cliente."""
+        base = getattr(canal, "parent", None) or canal
+        cat = getattr(base, "category_id", None)
+        tickets = {_int(self.g.get("ID_CATEGORIA_TICKETS")), _int(self.g.get("ID_CATEGORIA_FINALIZADOS")),
+                   *(self.g.get("CATEGORIAS_TICKET_DEMANDA") or ())}
+        log = self._canal_log(canal.guild)
+        ignorar = self.secao("moderacao").get("ignorar") or []
+        return (bool(cat and cat in tickets) or "Ticket de " in (getattr(base, "topic", None) or "")
+                or base.name.startswith(("ticket-", "🪻・", "🍒・", "🦋・", "✅-"))
+                or bool(log and base.id == log.id) or str(base.id) in ignorar or str(cat) in ignorar)
+
+    def _lugar(self, p, o_que):
+        """Canal do evento, ou None se não é para registrar."""
+        g = self.guild()
+        if not g or p.guild_id != g.id or not self._registra(o_que) or not self._canal_log(g):
+            return None
+        canal = g.get_channel_or_thread(p.channel_id)
+        return canal if canal and not self._canal_fora(canal) else None
+
+    @staticmethod
+    def _texto_log(m) -> str:
+        partes = [m.content] if m.content else []
+        partes += [f"📎 {a.filename}" for a in m.attachments] + [f"Figurinha: {s.name}" for s in m.stickers]
+        return "\n".join(partes)[:1800] or "*sem texto*"
+
+    async def _ao_editar(self, p: discord.RawMessageUpdateEvent):
+        canal, novo, velho = self._lugar(p, "editadas"), p.message, p.cached_message
+        if not canal or novo.author.bot or novo.webhook_id:
+            return
+        if velho:
+            if velho.content == novo.content:
+                return  # o Discord também avisa quando só carrega a prévia de um link
+        elif not novo.edited_at or (discord.utils.utcnow() - novo.edited_at).total_seconds() > 30:
+            return
+        e = self._embed_log("Mensagem editada", novo.author)
+        antes = self._texto_log(velho) if velho else "*mensagem antiga, o bot não viu o texto de antes*"
+        e.description = (f"{novo.author.mention} em {canal.mention} · [ver mensagem]({novo.jump_url})\n\n"
+                         f"**Antes**\n{antes}\n\n**Depois**\n{self._texto_log(novo)}")
+        await self._logar(canal.guild, [e])
+
+    async def _ao_apagar(self, p: discord.RawMessageDeleteEvent):
+        canal, m = self._lugar(p, "apagadas"), p.cached_message
+        if not canal or (m and (m.author.bot or m.webhook_id)):
+            return
+        if not m:
+            e = self._embed_log("Mensagem apagada")
+            e.description = f"Em {canal.mention}\n*Mensagem antiga, o bot não viu o texto.*"
+            await self._logar(canal.guild, [e])
+            return
+        e = self._embed_log("Mensagem apagada", m.author)
+        e.description = (f"{m.author.mention} em {canal.mention} · enviada {discord.utils.format_dt(m.created_at, 'R')}"
+                         f"{await self._quem_apagou(canal, m)}\n\n{self._texto_log(m)}")
+        arquivos = []
+        for a in m.attachments:
+            if (a.content_type or "").startswith("image/") and a.size < 5_000_000 and not arquivos:
+                try:  # logo depois de apagar a imagem ainda costuma existir
+                    arquivos.append(await a.to_file(filename="apagada." + a.filename.rsplit(".", 1)[-1][:5], use_cached=True))
+                    e.set_image(url=f"attachment://{arquivos[0].filename}")
+                except (discord.HTTPException, ValueError):
+                    pass
+        await self._logar(canal.guild, [e], arquivos)
+
+    async def _quem_apagou(self, canal, m) -> str:
+        """O Discord só conta quem apagou quando foi outra pessoa, e nem sempre."""
         try:
-            await canal.send(embeds=embeds, files=arquivos, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException as e:
-            print(f"[Cantinho] Log de foto: {erro_legivel(e)}")
+            async for x in canal.guild.audit_logs(limit=5, action=discord.AuditLogAction.message_delete):
+                recente = (discord.utils.utcnow() - x.created_at).total_seconds() < 10
+                if recente and x.target and x.target.id == m.author.id and x.extra.channel.id == canal.id:
+                    return f"\nApagada por {x.user.mention}"
+        except discord.HTTPException:
+            pass
+        return ""
+
+    async def _ao_apagar_varias(self, p: discord.RawBulkMessageDeleteEvent):
+        canal = self._lugar(p, "apagadas")
+        if not canal:
+            return
+        e = self._embed_log("Várias mensagens apagadas")
+        e.description = f"**{len(p.message_ids)}** mensagens em {canal.mention}"
+        linhas = [f"[{m.created_at:%d/%m/%Y %H:%M} UTC] {m.author}: {self._texto_log(m)}"
+                  for m in sorted(p.cached_messages, key=lambda m: m.id)]
+        arq = [discord.File(io.BytesIO("\n".join(linhas).encode()), "apagadas.txt")] if linhas else []
+        await self._logar(canal.guild, [e], arq)
 
     # ---- comandos personalizados
     def _modelo(self, mid):
