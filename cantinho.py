@@ -271,13 +271,14 @@ class Cantinho:
     """
 
     def __init__(self, bot, g: dict, campos: list, *, padroes=None, guild_padrao="",
-                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, foto=False):
+                 abrir_ticket=None, abrir_suporte=None, transporte=None, sorteio=False, foto=False, extra=None):
         self.bot, self.g, self.campos = bot, g, campos
         self.padroes_fn = padroes or (lambda guild: {})
         self.guild_padrao = guild_padrao
         self.abrir_ticket, self.abrir_suporte = abrir_ticket, abrir_suporte
         self.transporte = transporte
         self.sorteio = sorteio
+        self.extra = extra  # ações próprias do bot, pedidas pelo site (ex.: cores)
         self.foto_padrao = foto  # aviso de troca de foto já ligado de fábrica
         self._sujos: set[str] = set()  # sorteios com o contador do botão para atualizar
         self.cfg: dict = {}
@@ -449,6 +450,10 @@ class Cantinho:
                 raise ValueError("O bot não está no servidor escolhido.")
             if str(a.get("tipo", "")).startswith("sorteio_"):
                 return {"id": a["id"], "ok": True, "link": await self._pedido_sorteio(g, a)}
+            if a.get("tipo") == "extra":
+                if not self.extra:
+                    raise ValueError("Este bot não tem essa opção.")
+                return {"id": a["id"], "ok": True, "link": await self.extra(g, a) or ""}
             canal = g.get_channel(_int(a.get("canal")))
             if not isinstance(canal, (discord.TextChannel, discord.VoiceChannel)):
                 raise ValueError("Canal não encontrado.")
@@ -491,6 +496,16 @@ class Cantinho:
             else:
                 msg.setdefault("embed", {})["imagem"] = link
         return montar(msg, ctx) | {"allowed_mentions": mencoes(msg)}
+
+    def embeds(self, lista: list, ctx: dict) -> list:
+        """Monta vários embeds do site e pula os que ficaram vazios."""
+        prontos = []
+        for e in lista:
+            try:
+                prontos.append(_montar_embed({"embed": e}, ctx)["embed"])
+            except ValueError:
+                pass
+        return prontos
 
     # ---- mensagens automáticas
     async def _mandar(self, secao: str, guild, membro):

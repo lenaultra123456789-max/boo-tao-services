@@ -4193,20 +4193,93 @@ def emoji_valido(emoji: str) -> bool:
     return True
 
 
-def montar_embeds_cores() -> list[discord.Embed]:
-    linhas = [
-        f"*❜*<:v_lacinho:1580280717093503148> ⠀﹒⠀<@&{cargo_id}>"
-        for cargo_id, _ in CARGOS_CORES
-    ]
-    embeds = [discord.Embed(description=DESCRICAO_CORES_1, color=COR_VERMELHO)]
-    if linhas:  # embed vazio é recusado pelo Discord
-        embeds.append(discord.Embed(description="\n".join(linhas), color=COR_VERMELHO))
-    return embeds
-
-
 # ------------------------------------------------------------------------------
 # Menu / view do painel
 # ------------------------------------------------------------------------------
+# Os três embeds do painel. Dá para mudar tudo no site, em Cantinho Boo > Cores.
+LINHA_COR_PADRAO = "*❜*<:v_lacinho:1580280717093503148> ⠀﹒⠀{cor}"
+CORES_PADRAO = [
+    {"cor": "#e62e2e", "descricao": DESCRICAO_CORES_1},
+    {"cor": "#e62e2e", "descricao": "{cores}"},
+    {
+        "cor": "#e62e2e",
+        "descricao": modelo_texto_1(
+            "AJUDA",
+            "COMO USAR",
+            "Escolha sua cor no menu aqui embaixo.",
+            "Para tirar a cor, escolha a mesma cor de novo.",
+        ),
+    },
+]
+
+
+def montar_embeds_cores() -> list[discord.Embed]:
+    cfg = CANTINHO.secao("cores")
+    linha = cfg.get("linha") or LINHA_COR_PADRAO
+    lista = "\n".join(linha.replace("{cor}", f"<@&{cargo_id}>") for cargo_id, _ in CARGOS_CORES)
+    guild = CANTINHO.guild()
+    ctx = {"cores": lista, "servidor": guild.name if guild else NOME_LOJA}
+    # o Discord recusa mensagem sem nenhum embed, então o texto padrão entra se tudo estiver vazio
+    return CANTINHO.embeds(cfg.get("embeds") or CORES_PADRAO, ctx) or CANTINHO.embeds(CORES_PADRAO, ctx)
+
+
+async def criar_cargo_cor(
+    guild: discord.Guild, nome: str, emoji: str, cor: str, no_painel: bool, quem: str
+) -> discord.Role:
+    """Cria o cargo e já coloca no menu. ValueError traz o aviso para mostrar."""
+    nome, emoji, cor_obj = nome.strip().lower(), emoji.strip(), parse_cor_hex(cor)
+    if not nome or len(nome) > 40:
+        raise ValueError("O nome precisa ter entre 1 e 40 caracteres.")
+    if not emoji_valido(emoji):
+        raise ValueError("Use um emoji normal (ex: 🍑). Emoji de servidor não funciona em nome de cargo nem no menu.")
+    if cor_obj is None:
+        raise ValueError("Cor inválida. Use um hex como `#FFB38A`.")
+    if any(n.lower() == nome for _, n in CARGOS_CORES):
+        raise ValueError(f"Já existe uma cor chamada {nome} no painel.")
+    if no_painel and len(CARGOS_CORES) >= MAX_CORES_MENU:
+        raise ValueError(f"O menu já está com {MAX_CORES_MENU} cores, que é o limite do Discord. Tire alguma antes.")
+    cargo = await guild.create_role(
+        name=nome_cargo_cor(emoji, nome), colour=cor_obj, permissions=discord.Permissions.none(),
+        reason=f"Cor criada por {quem}",
+    )
+    # tenta deixar o cargo novo na mesma altura dos outros cargos de cor
+    ref = next((r for r in (guild.get_role(i) for i, _ in reversed(CARGOS_CORES)) if r), None)
+    if ref:
+        try:
+            await cargo.edit(position=ref.position, reason="Cores: posição")
+        except discord.HTTPException:
+            pass
+    if no_painel:
+        await salvar_cor_db(cargo.id, nome, emoji)
+    return cargo
+
+
+def _lista_cores_site(guild: discord.Guild) -> list[dict]:
+    return [
+        {"id": str(i), "nome": nome, "emoji": EMOJIS_CORES.get(nome, "✿"), "hex": str(r.color) if (r := guild.get_role(i)) else ""}
+        for i, nome in CARGOS_CORES
+    ]
+
+
+async def _acao_cores_site(guild: discord.Guild, a: dict) -> str:
+    """Botões da página Cores do site."""
+    if a["fazer"] == "publicar":
+        canal = guild.get_channel(int(a.get("canal") or 0))
+        if not isinstance(canal, discord.TextChannel):
+            raise ValueError("Canal não encontrado.")
+        if not CARGOS_CORES:
+            raise ValueError("Crie pelo menos uma cor antes de mandar o painel.")
+        msg = await canal.send(embeds=montar_embeds_cores(), view=CoresView())
+        await salvar_painel_cores(msg.id, msg.channel.id)
+        return msg.jump_url
+    if a["fazer"] == "criar":
+        await criar_cargo_cor(guild, a["nome"], a["emoji"], a["cor"], True, "site")
+    elif a["fazer"] == "remover":
+        await remover_cor_db(int(a.get("cargo") or 0))
+    await atualizar_paineis_cores()
+    return ""
+
+
 class CoresSelect(discord.ui.Select):
     def __init__(self):
         options = [
@@ -4340,72 +4413,21 @@ async def cmd_criar_cor(
         )
         return
 
-    nome = nome.strip().lower()
-    emoji = emoji.strip()
-    if not nome or len(nome) > 40:
-        await interaction.response.send_message(
-            "❌ O nome precisa ter entre 1 e 40 caracteres.", ephemeral=True
-        )
-        return
-    if not emoji_valido(emoji):
-        await interaction.response.send_message(
-            "❌ Use um emoji normal (ex: 🍑). Emoji customizado do servidor não "
-            "funciona em nome de cargo nem no menu.",
-            ephemeral=True,
-        )
-        return
-    cor_obj = parse_cor_hex(cor)
-    if cor_obj is None:
-        await interaction.response.send_message(
-            "❌ Cor inválida. Use um hex como `#FFB38A` ou `FFB38A`.", ephemeral=True
-        )
-        return
-    if any(n.lower() == nome for _, n in CARGOS_CORES):
-        await interaction.response.send_message(
-            f"❌ Já existe uma cor chamada **{nome}** no painel.", ephemeral=True
-        )
-        return
-    if adicionar_ao_painel and len(CARGOS_CORES) >= MAX_CORES_MENU:
-        await interaction.response.send_message(
-            f"❌ O menu já está com {MAX_CORES_MENU} cores (limite do Discord). "
-            "Remova alguma com `/editarpainel_cor` antes.",
-            ephemeral=True,
-        )
-        return
-
     await interaction.response.defer(ephemeral=True)
-    nome_cargo = nome_cargo_cor(emoji, nome)
     try:
-        cargo = await guild.create_role(
-            name=nome_cargo,
-            colour=cor_obj,
-            permissions=discord.Permissions.none(),
-            reason=f"/criar_cor por {interaction.user}",
-        )
+        cargo = await criar_cargo_cor(guild, nome, emoji, cor, adicionar_ao_painel, str(interaction.user))
+    except ValueError as e:
+        await interaction.followup.send(f"❌ {e}", ephemeral=True)
+        return
     except discord.Forbidden:
-        await interaction.followup.send(
-            "❌ Não tenho permissão de **Gerenciar Cargos**.", ephemeral=True
-        )
+        await interaction.followup.send("❌ Não tenho permissão de **Gerenciar Cargos**.", ephemeral=True)
         return
     except discord.HTTPException as e:
-        await interaction.followup.send(
-            f"❌ Erro ao criar o cargo: {e}", ephemeral=True
-        )
+        await interaction.followup.send(f"❌ Erro ao criar o cargo: {e}", ephemeral=True)
         return
 
-    # tenta deixar o cargo novo na mesma altura dos outros cargos de cor
-    try:
-        for ref_id, _ in reversed(CARGOS_CORES):
-            ref = guild.get_role(ref_id)
-            if ref is not None:
-                await cargo.edit(position=ref.position, reason="/criar_cor: posição")
-                break
-    except discord.HTTPException:
-        pass
-
-    texto = f"✅ Cargo {cargo.mention} criado (`{nome_cargo}`, cor `#{cor_obj.value:06X}`)."
+    texto = f"✅ Cargo {cargo.mention} criado (`{cargo.name}`, cor `{cargo.color}`)."
     if adicionar_ao_painel:
-        await salvar_cor_db(cargo.id, nome, emoji)
         ok, falhas = await atualizar_paineis_cores()
         texto += f"\n🎨 Adicionada ao painel de cores ({ok} painel(is) atualizado(s))."
         if ok == 0:
@@ -5730,12 +5752,13 @@ def _padroes_cantinho(guild: discord.Guild) -> dict:
             {"nome": "Vantagens do boost", "msg": embed_para_msg(montar_embed_seja_boost())},
         ],
         "entrega": ENTREGA_PADRAO,
+        "cores": {"embeds": CORES_PADRAO, "linha": LINHA_COR_PADRAO, "lista": _lista_cores_site(guild)},
     }
 
 
 CANTINHO = Cantinho(
     bot, globals(), CAMPOS_CANTINHO, padroes=_padroes_cantinho, guild_padrao="",
-    abrir_ticket=_cantinho_abrir_ticket, abrir_suporte=_cantinho_abrir_suporte,
+    abrir_ticket=_cantinho_abrir_ticket, abrir_suporte=_cantinho_abrir_suporte, extra=_acao_cores_site,
 )
 
 
