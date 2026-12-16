@@ -264,6 +264,48 @@ class SiteRemoto:
 
 
 # ------------------------------------------------------------------- principal
+# ==============================================================================
+# Ficha de login: perguntas editáveis no site e um botão de copiar por resposta
+# ==============================================================================
+LOGIN_PADRAO = {
+    "titulo": "Ficha de Login",
+    "perguntas": [
+        {"pergunta": "Servidor", "dica": "Ex.: América, Europa, Ásia...", "longa": False, "obrigatoria": True, "copiar": False},
+        {"pergunta": "Email / User", "dica": "Digite o e-mail ou usuário da conta...", "longa": False, "obrigatoria": True, "copiar": True},
+        {"pergunta": "Senha", "dica": "Digite a senha da conta...", "longa": False, "obrigatoria": True, "copiar": True},
+        {"pergunta": "Observações", "dica": "Ex.: não mexa na build, não gaste resinas...", "longa": True, "obrigatoria": False, "copiar": True},
+    ],
+}
+_ZW = "\u200b"
+
+
+def embed_ficha(respostas: list[tuple[str, str, bool]], cor) -> discord.Embed:
+    """respostas = (pergunta, resposta, tem botão de copiar). As que têm botão ficam num bloco de código. É dele que o botão de copiar lê, então nada é guardado no bot."""
+    partes = []
+    for n, (pergunta, resposta, copiar) in enumerate(respostas, 1):
+        nome = discord.utils.escape_markdown(pergunta)
+        # três crases dentro da resposta fechariam o bloco antes da hora
+        if resposta and not copiar:
+            partes.append(f"{n:02d}⠀﹒⠀𖹭⠀﹒⠀﹕{nome}﹕﹕\n𓄲⠀﹒⠀{discord.utils.escape_markdown(resposta)}")
+            continue
+        resposta = re.sub(r"`(?=``)", "`" + _ZW, resposta)
+        valor = f"```\n{resposta}\n```" if resposta else "não informado"
+        partes.append(f"{n:02d}⠀﹒⠀𖹭⠀﹒⠀﹕{nome}﹕﹕\n𓄲⠀﹒⠀{valor}")
+    return discord.Embed(description="**" + "\n\n".join(partes) + "**", color=cor)
+
+
+def ler_ficha(descricao: str) -> list[str]:
+    return [x.replace("`" + _ZW, "`") for x in re.findall(r"```\n(.*?)\n```", descricao or "", re.S)]
+
+
+def botoes_ficha(respostas: list[tuple[str, str, bool]]) -> ui.View:
+    v = ui.View(timeout=None)
+    for i, pergunta in enumerate(p for p, r, copiar in respostas if r and copiar):
+        v.add_item(ui.Button(label=f"Copiar {pergunta}"[:80], custom_id=f"ficha_copiar:{i}",
+                             style=discord.ButtonStyle.secondary))
+    return v
+
+
 class Cantinho:
     """
     campos: lista de dicts {chave, rotulo, grupo, tipo, vars, ajuda?}
@@ -407,6 +449,7 @@ class Cantinho:
                 info["padroes"] = self.padroes_fn(g)
             except Exception as e:
                 print(f"[Cantinho] Modelos do bot: {e}")
+            info.setdefault("padroes", {})["login"] = LOGIN_PADRAO
         return info
 
     # ---- conversa com o site
@@ -485,6 +528,21 @@ class Cantinho:
         except Exception as e:
             print(f"[Cantinho] Não consegui guardar o transcript no site: {erro_legivel(e)}")
             return None
+
+    # ---- ficha de login
+    def ficha_login(self) -> dict:
+        salvo = self.secao("login")
+        return salvo if salvo.get("perguntas") else LOGIN_PADRAO
+
+    async def _copiar_ficha(self, interaction: discord.Interaction, qual: int):
+        embeds = interaction.message.embeds if interaction.message else []
+        valores = ler_ficha(embeds[0].description) if embeds else []
+        if qual >= len(valores):
+            await interaction.response.send_message("❌ Não achei essa resposta na ficha.", ephemeral=True)
+            return
+        # só a resposta, sem mais nada: segurando a mensagem, "Copiar texto" leva exatamente isso
+        await interaction.response.send_message(valores[qual], ephemeral=True, suppress_embeds=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
 
     def mensagem(self, msg: dict, extra: dict, guild, membro, arquivo: str = "") -> dict:
         """Mensagem editável no site usada por um comando. arquivo = nome da imagem anexada, que vai dentro dela."""
@@ -886,6 +944,9 @@ class Cantinho:
     # ---- cliques nos botões dos modelos
     async def _ao_clicar(self, it: discord.Interaction):
         cid = (it.data or {}).get("custom_id", "") if it.type == discord.InteractionType.component else ""
+        if cid.startswith("ficha_copiar:"):
+            await self._copiar_ficha(it, _int(cid[13:]))
+            return
         if cid.startswith("cantsorteio:"):
             await self._participar(it, cid.split(":", 1)[1])
             return

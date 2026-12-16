@@ -20,7 +20,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from transcript_html import gerar_transcript_html
-from cantinho import Cantinho, embed_para_msg
+from cantinho import Cantinho, botoes_ficha, embed_ficha, embed_para_msg
 
 # ==============================================================================
 # 🎨 PADRÃO VISUAL — BOO TAO SERVICES (TUDO VERMELHO) + MODELOS DE TEXTO
@@ -767,51 +767,31 @@ class ControlesTicketView(discord.ui.View):
         )
 
 
-class ModalLoginCliente(discord.ui.Modal, title="Ficha de Login"):
-    servidor_jogo = discord.ui.TextInput(
-        label="01 • Servidor",
-        placeholder="Ex.: América, Europa, Ásia...",
-        required=True,
-        max_length=100,
-    )
-    usuario_jogo = discord.ui.TextInput(
-        label="02 • Email / User",
-        placeholder="Digite o e-mail ou usuário da conta...",
-        required=True,
-        max_length=100,
-    )
-    senha_jogo = discord.ui.TextInput(
-        label="03 • Senha",
-        placeholder="Digite a senha da conta...",
-        required=True,
-        max_length=100,
-    )
-    observacoes_jogo = discord.ui.TextInput(
-        label="04 • Observações",
-        placeholder="Ex.: não mexa na build, não gaste resinas...",
-        style=discord.TextStyle.paragraph,
-        required=False,
-        max_length=400,
-    )
+class ModalLoginCliente(discord.ui.Modal):
+    """As perguntas são editadas no site, em Cantinho > Login."""
+
+    def __init__(self):
+        ficha = CANTINHO.ficha_login()
+        super().__init__(title=ficha["titulo"][:45])
+        self.perguntas = ficha["perguntas"][:5]
+        self.campos = []
+        for n, p in enumerate(self.perguntas, 1):
+            campo = discord.ui.TextInput(
+                label=f"{n:02d} • {p['pergunta']}"[:45],
+                placeholder=p.get("dica") or None,
+                style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short,
+                required=bool(p.get("obrigatoria")),
+                max_length=600 if p.get("longa") else 200,
+            )
+            self.campos.append(campo)
+            self.add_item(campo)
 
     async def on_submit(self, interaction: discord.Interaction):
-        obs = self.observacoes_jogo.value or "Nenhuma observação informada."
-        embed_login = discord.Embed(
-            description=(
-                f"**01⠀﹒⠀𖹭⠀﹒⠀﹕Servidor﹕﹕\n"
-                f"𓄲⠀﹒⠀{self.servidor_jogo.value}\n\n"
-                f"02⠀﹒⠀𖹭⠀﹒⠀﹕Email/user﹕﹕\n"
-                f"𓄲⠀﹒⠀```{self.usuario_jogo.value}```\n\n"
-                f"03⠀﹒⠀𖹭⠀﹒⠀﹕Senha﹕﹕\n"
-                f"𓄲⠀﹒⠀```{self.senha_jogo.value}```\n\n"
-                f"04⠀﹒⠀𖹭⠀﹒⠀﹕Observações﹕﹕\n"
-                f"𓄲⠀﹒⠀```{obs}```**"
-            ),
-            color=COR_VERMELHO,
-        )
+        respostas = [(p["pergunta"], c.value.strip(), p.get("copiar", True)) for p, c in zip(self.perguntas, self.campos)]
+        embed_login = embed_ficha(respostas, COR_VERMELHO)
         await interaction.response.defer()
         msg_login = await interaction.followup.send(
-            embed=embed_login, ephemeral=False, wait=True
+            embed=embed_login, view=botoes_ficha(respostas), ephemeral=False, wait=True
         )
         try:
             await msg_login.pin()
