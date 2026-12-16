@@ -290,7 +290,7 @@ class SiteRemoto:
 
 # ------------------------------------------------------------------- principal
 # ==============================================================================
-# Ficha de login: perguntas editáveis no site e uma embed por resposta, fácil de copiar
+# Ficha de login: perguntas editáveis no site e um campo da embed por resposta, fácil de copiar no celular
 # ==============================================================================
 LOGIN_PADRAO = {
     "titulo": "Ficha de Login",
@@ -298,33 +298,21 @@ LOGIN_PADRAO = {
         {"pergunta": "Servidor", "dica": "Ex.: América, Europa, Ásia...", "longa": False, "obrigatoria": True, "copiar": False},
         {"pergunta": "Email / User", "dica": "Digite o e-mail ou usuário da conta...", "longa": False, "obrigatoria": True, "copiar": True},
         {"pergunta": "Senha", "dica": "Digite a senha da conta...", "longa": False, "obrigatoria": True, "copiar": True},
-        {"pergunta": "Observações", "dica": "Ex.: não mexa na build, não gaste resinas...", "longa": True, "obrigatoria": False, "copiar": True},
+        {"pergunta": "Observações", "dica": "Ex.: não mexa na build, não gaste resinas...", "longa": True, "obrigatoria": False, "copiar": False},
     ],
 }
-# coisas que o Discord transformaria em formatação (e a senha apareceria errada)
-_FORMATA = re.compile(r"\*.+\*|_.+_|~~.+~~|\|\|.+\|\||`|\\|<.+>|\[.+\]\(|^\s*(?:#{1,3}|-#?|\*|>{1,3}|\d+\.) ", re.S | re.M)
+def embed_ficha(respostas: list[tuple[str, str, bool]], cor) -> discord.Embed:
+    """A ficha numa embed só. respostas = (pergunta, resposta, vai no quadradinho).
 
-
-def _so_resposta(v: str) -> str:
-    if not _FORMATA.search(v) or "```" in v:
-        return v
-    return f"```\n{v}\n```" if "\n" in v or "`" in v else f"`{v}`"
-
-
-def embeds_ficha(respostas: list[tuple[str, str, bool]], cor) -> list[discord.Embed]:
-    """respostas = (pergunta, resposta, dá para copiar).
-
-    No celular, segurar uma embed copia a descrição dela. Por isso cada resposta
-    que a equipe copia fica sozinha na descrição, com a pergunta no título."""
-    embeds = []
-    for n, (pergunta, resposta, copiar) in enumerate(respostas, 1):
-        titulo = f"{n:02d}⠀﹒⠀𖹭⠀﹒⠀﹕{pergunta}﹕﹕"
-        if resposta and copiar:
-            embeds.append(discord.Embed(title=titulo, description=_so_resposta(resposta), color=cor))
-        else:
-            texto = discord.utils.escape_markdown(resposta) if resposta else "não informado"
-            embeds.append(discord.Embed(title=titulo, description=f"𓄲⠀﹒⠀{texto}", color=cor))
-    return embeds
+    Cada resposta é um campo porque no celular, segurando em cima, o Discord copia só aquele campo.
+    Ele copia o valor do jeito que foi escrito, então nada de enfeite ou barra invertida dentro do valor."""
+    e = discord.Embed(color=cor)
+    for n, (pergunta, resposta, quadro) in enumerate(respostas, 1):
+        valor = resposta or "não informado"
+        if resposta and quadro and "```" not in resposta:
+            valor = f"```\n{resposta}\n```" if "\n" in resposta or "`" in resposta else f"```{resposta}```"
+        e.add_field(name=f"{n:02d}⠀﹒⠀𖹭⠀﹒⠀﹕{pergunta}﹕﹕", value=valor[:1024], inline=False)
+    return e
 
 
 class Cantinho:

@@ -20,7 +20,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from transcript_html import gerar_transcript_html
-from cantinho import Cantinho, TX, TXC, embed_para_msg, embeds_ficha
+from cantinho import Cantinho, TX, TXC, embed_para_msg, embed_ficha
 
 # ==============================================================================
 # 🎨 PADRÃO VISUAL — BOO TAO SERVICES (TUDO VERMELHO) + MODELOS DE TEXTO
@@ -782,10 +782,10 @@ class ModalLoginCliente(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         respostas = [(p["pergunta"], c.value.strip(), p.get("copiar", True)) for p, c in zip(self.perguntas, self.campos)]
-        embeds_login = embeds_ficha(respostas, COR_VERMELHO)
+        embed_login = embed_ficha(respostas, COR_VERMELHO)
         await interaction.response.defer()
         msg_login = await interaction.followup.send(
-            embeds=embeds_login, ephemeral=False, wait=True
+            embed=embed_login, ephemeral=False, wait=True
         )
         try:
             await msg_login.pin()
