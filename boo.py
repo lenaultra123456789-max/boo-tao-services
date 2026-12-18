@@ -20,7 +20,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from transcript_html import gerar_transcript_html
-from cantinho import Cantinho, TX, TXC, embed_para_msg, embed_ficha
+from cantinho import Cantinho, TX, TXC, contexto, embed_para_msg, embed_ficha, montar
 
 # ==============================================================================
 # 🎨 PADRÃO VISUAL — BOO TAO SERVICES (TUDO VERMELHO) + MODELOS DE TEXTO
@@ -1751,6 +1751,7 @@ async def _processar_parceria_on_message(message: discord.Message):
             )
         )
 
+    CANTINHO.anotar_parceria(message, _extrair_nome_servidor_parceria(message.content))
     await message.reply(
         content=TX("_processar_parceria_on_message:resposta:5f27cc01", f"<@&{ID_CARGO_PING_PARCERIA}>"),
         embed=embed_parceria,
@@ -1759,6 +1760,21 @@ async def _processar_parceria_on_message(message: discord.Message):
             roles=True, users=False, replied_user=False
         ),
         mention_author=False,
+    )
+
+
+@bot.tree.command(
+    name="listpromotor",
+    description="Mostra quantas parcerias cada promotor já fez",
+)
+@app_commands.describe(promotor="Ver só este promotor (se vazio, mostra todos)")
+async def cmd_listpromotor(interaction: discord.Interaction, promotor: discord.Member | None = None):
+    if not interaction.guild:
+        await interaction.response.send_message(TX("cmd_listpromotor:resposta:55090f38", "❌ Use este comando dentro do servidor."), ephemeral=True)
+        return
+    await interaction.response.send_message(
+        embed=CANTINHO.embed_promotores(interaction.guild, promotor, COR_VERMELHO),
+        allowed_mentions=discord.AllowedMentions.none(),
     )
 
 
@@ -2551,10 +2567,20 @@ async def fechar_ticket(interaction: discord.Interaction):
         )
         return
 
-    await interaction.response.send_message(
-        TX("fechar_ticket:resposta:7b3ca906", "🔒 Gerando transcript e fechando o ticket em 3 segundos..."),
-        ephemeral=True,
+    if CANTINHO.fechando(canal.id):
+        await interaction.response.send_message(TX("fechar_ticket:resposta:2b5c27ed", "✿ Este ticket já está sendo fechado."), ephemeral=True)
+        return
+    inicio_fechar = time.time()
+    estimativa = CANTINHO.tempo_fechar()
+    quando = f"<t:{int(inicio_fechar) + estimativa}:R>"
+    embed_fechando = discord.Embed(
+        description=TX("fechar_ticket:descricao:0cef98a8", (modelo_texto_2(
+        "TICKET", "FECHANDO", "🔒 Preparando o transcript...",
+        [f"Tempo estimado: `{estimativa} segundos`", f"Fechando {quando}", f"Fechado por: {interaction.user.mention}"],
+    )), estimativa=estimativa, quando=quando, user=interaction.user.mention),
+        color=TXC("fechar_ticket:cor:1", COR_VERMELHO),
     )
+    await interaction.response.send_message(embed=embed_fechando)
 
     nome_arquivo = f"transcript-{canal.name}.html"
     conteudo_bytes = await gerar_transcript_html(canal, interaction.user)
@@ -2582,7 +2608,7 @@ async def fechar_ticket(interaction: discord.Interaction):
         return v
 
     canal_logs = (
-        interaction.guild.get_channel(ID_CANAL_LOGS) if interaction.guild else None
+        interaction.guild.get_channel(CANTINHO.canal_transcript(canal)) if interaction.guild else None
     )
     if isinstance(canal_logs, discord.TextChannel):
         await canal_logs.send(
@@ -2605,7 +2631,7 @@ async def fechar_ticket(interaction: discord.Interaction):
             await cliente.send(
                 embed=discord.Embed(
                     description=TX("fechar_ticket:descricao:bad4b36d", DESCRICAO_TRANSCRIPT_PV),
-                    color=TXC("fechar_ticket:cor:1", COR_VERMELHO),
+                    color=TXC("fechar_ticket:cor:2", COR_VERMELHO),
                 ),
                 **_arquivo_transcript(),
                 view=_botao_transcript_site(),
@@ -2619,7 +2645,19 @@ async def fechar_ticket(interaction: discord.Interaction):
                 f"Erro ao enviar transcript no PV do usuário {cliente_id}: {e}"
             )
 
-    await asyncio.sleep(3)
+    CANTINHO.anotar_fechar(time.time() - inicio_fechar + 5)
+    quando = f"<t:{int(time.time()) + 5}:R>"
+    embed_pronto = discord.Embed(
+        description=TX("fechar_ticket:descricao:80773c1d", (modelo_texto_2(
+        "TICKET", "FECHADO", "✅ Transcript pronto!", [f"Este canal fecha {quando}"],
+    )), quando=quando),
+        color=TXC("fechar_ticket:cor:3", COR_VERMELHO),
+    )
+    try:
+        await interaction.edit_original_response(embed=embed_pronto)
+    except discord.HTTPException:
+        pass
+    await asyncio.sleep(5)
     await canal.delete(reason=f"Ticket fechado por {interaction.user}")
 
 
@@ -2662,8 +2700,8 @@ async def concluido(
         registrar_responsavel_ticket(canal.id, atendente.id)
         novo_nome = canal.name if canal.name.startswith("✅") else f"✅-{canal.name}"
         categoria_destino = (
-            interaction.guild.get_channel(ID_CATEGORIA_FINALIZADOS)
-            if ID_CATEGORIA_FINALIZADOS and interaction.guild
+            interaction.guild.get_channel(CANTINHO.categoria_final(canal))
+            if interaction.guild
             else canal.category
         )
 
@@ -5015,12 +5053,79 @@ async def salvar_painel(guild_id: int, slot: int, dados: dict):
         await db.commit()
 
 
+def _tabelas_cantinho(guild) -> list[dict]:
+    """Os painéis do /setuptabelas, para editar no site."""
+    with sqlite3.connect(DB_LOJA) as con:
+        try:
+            linhas = dict(con.execute("SELECT slot, dados FROM paineis_botoes WHERE guild_id = ?", (guild.id,)).fetchall())
+        except sqlite3.OperationalError:  # banco ainda sem a tabela
+            linhas = {}
+    saida = []
+    for slot in (1, 2):
+        dados = _painel_padrao(slot) | json.loads(linhas.get(slot) or "{}")
+        itens = []
+        for b in dados["botoes"]:
+            item = {"id": b["id"], "rotulo": b.get("label") or "", "emoji": b.get("emoji") or "", "msg": None}
+            if b.get("acao") in ("cargo_dar", "cargo_alternar"):
+                item["cargo"] = str(b.get("cargo_id") or "")
+            else:
+                item["msg"] = b.get("msg") or (
+                    {"modo": "texto", "conteudo": b.get("texto") or ""} if b.get("acao") == "mensagem_texto"
+                    else {"modo": "embed", "conteudo": "", "embed": {"titulo": b.get("titulo") or "", "descricao": b.get("texto") or ""}})
+            itens.append(item)
+        saida.append({
+            "id": f"slot{slot}", "nome": f"Setup Tabelas {slot}", "fixa": True, "direto": True, "itens": itens,
+            "inicio": dados.get("msg") or embed_para_msg(montar_embed_painel(dados)),
+        })
+    return saida
+
+
+async def _atualizar_painel_publicado(guild, slot: int, dados: dict):
+    canal = guild.get_channel(int(dados.get("canal_id") or 0))
+    if canal and dados.get("mensagem_id"):
+        try:
+            await canal.get_partial_message(int(dados["mensagem_id"])).edit(
+                embed=montar_embed_painel(dados), view=montar_view_painel(slot, dados))
+        except discord.NotFound:
+            pass
+
+
+async def _salvar_tabela_site(guild, tabela: dict):
+    slot = int(tabela["id"][-1])
+    dados = await carregar_painel(guild.id, slot)
+    antigos = {b["id"]: b for b in dados["botoes"]}
+    dados["msg"] = tabela["inicio"] or dados.get("msg")
+    botoes = []
+    for i in tabela["itens"][:MAX_BOTOES_PAINEL]:
+        b = dict(antigos.get(i["id"]) or {"id": i["id"], "estilo": "cinza", "acao": "mensagem_embed", "texto": ""})
+        b["label"], b["emoji"] = i["rotulo"], i["emoji"]
+        if i.get("msg") and b["acao"] not in ("cargo_dar", "cargo_alternar"):
+            b["msg"] = i["msg"]
+        botoes.append(b)
+    dados["botoes"] = botoes
+    await salvar_painel(guild.id, slot, dados)
+    await _atualizar_painel_publicado(guild, slot, dados)
+
+
+async def _publicar_tabela_site(guild, tid: str, canal: discord.TextChannel) -> str:
+    slot = int(tid[-1])
+    dados = await carregar_painel(guild.id, slot)
+    if not dados["botoes"]:
+        raise ValueError("Adicione pelo menos um botão antes de mandar.")
+    msg = await canal.send(embed=montar_embed_painel(dados), view=montar_view_painel(slot, dados))
+    dados["canal_id"], dados["mensagem_id"] = canal.id, msg.id
+    await salvar_painel(guild.id, slot, dados)
+    return msg.jump_url
+
+
 def _url_ok(texto: str) -> str:
     texto = (texto or "").strip()
     return texto if texto.startswith(("http://", "https://")) else ""
 
 
 def montar_embed_painel(dados: dict) -> discord.Embed:
+    if dados.get("msg"):  # editado no site, em Cantinho > Tabelas
+        return montar(dados["msg"] | {"modo": "embed", "botoes": []}, contexto(CANTINHO.guild())).get("embed")
     embed = discord.Embed(
         title=(dados.get("titulo") or None),
         description=(dados.get("descricao") or "\u200b")[:4096],
@@ -5078,6 +5183,13 @@ class PainelBotaoDinamico(
 
         acao = botao.get("acao")
         texto = botao.get("texto") or ""
+
+        if botao.get("msg") and acao in ("mensagem_texto", "mensagem_embed"):  # editado no site
+            await interaction.response.send_message(
+                **montar(botao["msg"], contexto(interaction.guild, interaction.user)),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
 
         if acao == "mensagem_texto":
             await interaction.response.send_message(
@@ -5271,6 +5383,7 @@ class ModalEmbedPainel(discord.ui.Modal, title="Editar embed"):
 
     async def on_submit(self, interaction: discord.Interaction):
         dados = await carregar_painel(self.ctx.guild_id, self.ctx.slot)
+        dados.pop("msg", None)
         dados["titulo"] = self.titulo.value.strip()
         dados["descricao"] = self.descricao.value
         dados["imagem"] = _url_ok(self.imagem.value)
@@ -5767,6 +5880,9 @@ def _padroes_cantinho(guild: discord.Guild) -> dict:
             {"nome": "Vantagens do boost", "msg": embed_para_msg(montar_embed_seja_boost())},
         ],
         "entrega": ENTREGA_PADRAO,
+        "painel": {"msg": embed_para_msg(montar_embed_painel_suporte()), "abertura": embed_para_msg(discord.Embed(color=COR_VERMELHO, description=modelo_texto_2(
+            "TICKET", "ATENDIMENTO", "Olá {user}, seja bem-vindo(a) ao seu atendimento! Nossa equipe já foi notificada.",
+            ["Atendimento: {opcao}\n{respostas}"])))},
         "cores": {"embeds": CORES_PADRAO, "linha": LINHA_COR_PADRAO, "menus": MENUS_PADRAO, "lista": _lista_cores_site(guild)},
         "entrega_antiga": ENTREGA_ANTIGA,
     }
@@ -5807,6 +5923,7 @@ TEXTOS_CANTINHO = [
     {'k': '_processar_parceria_on_message:botao:d7cb6bb6', 'g': 'Parcerias', 'p': 'botao', 'e': 0, 'x': "'Ver esta mensagem'", 'v': []},
     {'k': '_processar_parceria_on_message:botao:1cb8101b', 'g': 'Parcerias', 'p': 'botao', 'e': 0, 'x': "'Entrar no servidor'", 'v': []},
     {'k': '_processar_parceria_on_message:resposta:5f27cc01', 'g': 'Parcerias', 'p': 'resposta', 'e': 0, 'x': "f'<@&{ID_CARGO_PING_PARCERIA}>'", 'v': []},
+    {'k': 'cmd_listpromotor:resposta:55090f38', 'g': '/listpromotor', 'p': 'resposta', 'e': 0, 'x': "'❌ Use este comando dentro do servidor.'", 'v': []},
     {'k': 'cmd_afk:resposta:ba7667a8', 'g': '/afk', 'p': 'resposta', 'e': 0, 'x': "f'💤 {{user}} agora está **AFK**: {{texto}}\\n-# Quando você mandar uma mensagem, eu tiro seu AFK automaticamente.'", 'v': ['user', 'texto']},
     {'k': '_processar_afk_on_message:resposta:392ccca8', 'g': 'AFK', 'p': 'resposta', 'e': 0, 'x': "f'👋 Bem-vindo(a) de volta, {{autor}}! Você ficou AFK por **{{desde}}**.'", 'v': ['autor', 'desde']},
     {'k': '_processar_afk_on_message:resposta:06f4994d', 'g': 'AFK', 'p': 'resposta', 'e': 0, 'x': "f'💤 **{{texto}}** está AFK: {{texto2}} (desde {{tempo}})'", 'v': ['texto', 'texto2', 'tempo']},
@@ -5845,12 +5962,16 @@ TEXTOS_CANTINHO = [
     {'k': 'add_membro:resposta:781604ff', 'g': '/add_membro', 'p': 'resposta', 'e': 0, 'x': "f'✅ {{membro}} foi adicionado(a) ao ticket por {{user}}!'", 'v': ['membro', 'user']},
     {'k': 'remove_membro:resposta:4bd4560d', 'g': '/remove_membro', 'p': 'resposta', 'e': 0, 'x': "f'🚫 {{membro}} foi removido(a) do ticket por {{user}}!'", 'v': ['membro', 'user']},
     {'k': 'fechar_ticket:resposta:66f004f9', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'❌ Este comando só pode ser usado dentro de um canal de ticket!'", 'v': []},
-    {'k': 'fechar_ticket:resposta:7b3ca906', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'🔒 Gerando transcript e fechando o ticket em 3 segundos...'", 'v': []},
+    {'k': 'fechar_ticket:resposta:2b5c27ed', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "'✿ Este ticket já está sendo fechado.'", 'v': []},
+    {'k': 'fechar_ticket:descricao:0cef98a8', 'g': '/fechar', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('TICKET', 'FECHANDO', '🔒 Preparando o transcript...', [f'Tempo estimado: `{{estimativa}} segundos`', f'Fechando {{quando}}', f'Fechado por: {{user}}'])", 'v': ['estimativa', 'quando', 'user']},
+    {'k': 'fechar_ticket:cor:1', 'g': '/fechar', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
     {'k': 'fechar_ticket._botao_transcript_site:botao:64f579dc', 'g': '/fechar', 'p': 'botao', 'e': 0, 'x': "'Ver transcript no site'", 'v': []},
     {'k': 'fechar_ticket._botao_transcript_site:botao:f4040680', 'g': '/fechar', 'p': 'botao', 'e': 0, 'x': "'Baixar'", 'v': []},
     {'k': 'fechar_ticket:resposta:931165d1', 'g': '/fechar', 'p': 'resposta', 'e': 0, 'x': "f'📄 Transcript de **#{{nome_do_canal}}** (fechado por {{user}})'", 'v': ['nome_do_canal', 'user']},
-    {'k': 'fechar_ticket:descricao:bad4b36d', 'g': '/fechar', 'p': 'descricao', 'e': 1, 'x': 'DESCRICAO_TRANSCRIPT_PV', 'v': []},
-    {'k': 'fechar_ticket:cor:1', 'g': '/fechar', 'p': 'cor', 'e': 1, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'fechar_ticket:descricao:bad4b36d', 'g': '/fechar', 'p': 'descricao', 'e': 2, 'x': 'DESCRICAO_TRANSCRIPT_PV', 'v': []},
+    {'k': 'fechar_ticket:cor:2', 'g': '/fechar', 'p': 'cor', 'e': 2, 'x': 'COR_VERMELHO', 'v': []},
+    {'k': 'fechar_ticket:descricao:80773c1d', 'g': '/fechar', 'p': 'descricao', 'e': 3, 'x': "modelo_texto_2('TICKET', 'FECHADO', '✅ Transcript pronto!', [f'Este canal fecha {{quando}}'])", 'v': ['quando']},
+    {'k': 'fechar_ticket:cor:3', 'g': '/fechar', 'p': 'cor', 'e': 3, 'x': 'COR_VERMELHO', 'v': []},
     {'k': 'concluido:resposta:6e8e23b9', 'g': '/feedback', 'p': 'resposta', 'e': 0, 'x': "'❌ Não achei quem abriu este ticket. Use o comando dentro do canal do ticket.'", 'v': []},
     {'k': 'concluido:descricao:ba185a78', 'g': '/feedback', 'p': 'descricao', 'e': 1, 'x': "modelo_texto_2('PEDIDO', 'FINALIZADO', 'Sua opinião faz a diferença! Deixe uma avaliação no ' + '{guild_id}' + '.', ['Além de nos ajudar a melhorar, sua avaliação transmite confiança para novos clientes.', f'Obrigado por fazer parte da {NOME_LOJA}', f'Na sua avaliação, marque quem te atendeu: {{atendente}}', 'Quer fazer outro pedido? Aperte Fazer novo pedido aqui embaixo.'])", 'v': ['guild_id', 'atendente']},
     {'k': 'concluido:rodape:5222707a', 'g': '/feedback', 'p': 'rodape', 'e': 1, 'x': "'Boo Tao Services'", 'v': []},

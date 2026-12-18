@@ -8,6 +8,7 @@ O que ele faz no bot:
   - comandos personalizados e modelos (embed ou container, botões dentro ou fora)
   - manda os transcripts para o cantinho certo
   - sorteios montados pelo site (só nos bots com sorteio=True)
+  - tabelas de valores, painéis de ticket, contagem de parcerias e cargos por boost
 
 Você não precisa editar este arquivo. Tudo é configurado pelo site.
 """
@@ -22,6 +23,7 @@ import re
 import sqlite3
 import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -315,7 +317,455 @@ def embed_ficha(respostas: list[tuple[str, str, bool]], cor) -> discord.Embed:
     return e
 
 
-class Cantinho:
+# ==============================================================================
+# Tabelas, painéis de ticket, parcerias, cargos de boost e fechamento do ticket
+# ==============================================================================
+_BRT = timezone(timedelta(hours=-3))
+
+
+def _slug(t) -> str:
+    sem_acento = unicodedata.normalize("NFKD", str(t)).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", sem_acento.lower()).strip("-")
+
+
+class ModalPainel(ui.Modal):
+    """Formulário de um painel de ticket criado no site."""
+
+    def __init__(self, cantinho, painel: dict, opcao: str):
+        super().__init__(title=(painel["nome"] or "Abrir ticket")[:45])
+        self.cantinho, self.painel, self.opcao = cantinho, painel, opcao
+        self.campos = []
+        for p in painel["perguntas"][:5]:
+            campo = ui.TextInput(label=p["pergunta"][:45], placeholder=p.get("dica") or None,
+                                 style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short,
+                                 required=bool(p.get("obrigatoria")), max_length=600 if p.get("longa") else 150)
+            self.campos.append(campo)
+            self.add_item(campo)
+
+    async def on_submit(self, it: discord.Interaction):
+        await self.cantinho.abrir_do_painel(it, self.painel, self.opcao, [c.value.strip() for c in self.campos])
+
+
+class _Extras:
+    """Parte do Cantinho com as funções acima."""
+
+    def _db2(self):
+        c = _db()
+        c.execute("CREATE TABLE IF NOT EXISTS parcerias (msg INTEGER PRIMARY KEY, guild INTEGER, promotor INTEGER, "
+                  "servidor TEXT, at INTEGER NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS boosts (guild INTEGER, uid INTEGER, n INTEGER NOT NULL, PRIMARY KEY (guild, uid))")
+        c.execute("CREATE TABLE IF NOT EXISTS publicados (chave TEXT PRIMARY KEY, canal INTEGER, msg INTEGER)")
+        c.execute("CREATE TABLE IF NOT EXISTS valores (chave TEXT PRIMARY KEY, v TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS contadores (chave TEXT PRIMARY KEY, base INTEGER, n INTEGER)")
+        return c
+
+    def _guardado(self, chave, novo=None):
+        with self._db2() as c:
+            if novo is not None:
+                c.execute("INSERT OR REPLACE INTO valores VALUES (?, ?)", (chave, str(novo)))
+                return novo
+            l = c.execute("SELECT v FROM valores WHERE chave = ?", (chave,)).fetchone()
+        return l[0] if l else None
+
+    # ---- tabelas de valores
+    def _lista_cfg(self, nome) -> list:
+        v = self.cfg.get(nome)
+        return v if isinstance(v, list) else []
+
+    def tabela(self, tid: str):
+        return next((t for t in self._lista_cfg("tabelas") if t["id"] == tid), None)
+
+    def tabela_botoes(self, tid: str, padrao: list[tuple]) -> list[tuple]:
+        """(id, rótulo, emoji) dos botões: os do site, ou os do código."""
+        t = self.tabela(tid)
+        return [(i["id"], i["rotulo"], i["emoji"]) for i in t["itens"]][:25] if t else padrao
+
+    def tabela_embed(self, tid: str, item: str):
+        """Embed editada no site, ou None para usar a do código."""
+        t = self.tabela(tid)
+        if not t:
+            return None
+        msg = t.get("inicio") if item == "inicio" else next((i.get("msg") for i in t["itens"] if i["id"] == item), None)
+        return montar(msg | {"modo": "embed", "botoes": []}, contexto(self.guild())).get("embed") if msg else None
+
+    def _tabelas_info(self, g) -> list[dict]:
+        fn = self.g.get("_tabelas_cantinho")
+        return fn(g) if fn else []
+
+    def _tabela_envio(self, t: dict) -> dict:
+        saida = montar((t.get("inicio") or {}) | {"modo": "embed", "botoes": []}, contexto(self.guild()))
+        v = ui.View(timeout=None)
+        for i in t["itens"][:25]:
+            v.add_item(ui.Button(label=i["rotulo"][:80] or None, emoji=_emoji(i["emoji"]),
+                                 custom_id=f"canttab:{t['id']}:{i['id']}", style=discord.ButtonStyle.secondary))
+        return saida | {"view": v}
+
+    async def _clique_tabela(self, it: discord.Interaction, cid: str):
+        _, tid, iid = cid.split(":", 2)
+        t = self.tabela(tid)
+        item = next((i for i in t["itens"] if i["id"] == iid), None) if t else None
+        if not item or not item.get("msg"):
+            await it.response.send_message("❌ Esta parte da tabela não existe mais.", ephemeral=True)
+            return
+        await it.response.send_message(**montar(item["msg"], contexto(it.guild, it.user)), ephemeral=True,
+                                       allowed_mentions=discord.AllowedMentions.none())
+
+    # ---- mensagens publicadas pelo site, que mudam sozinhas quando ela salva
+    async def _publicar(self, chave: str, canal, envio: dict) -> str:
+        if not isinstance(canal, discord.TextChannel):
+            raise ValueError("Escolha um canal de texto.")
+        m = await canal.send(**envio)
+        with self._db2() as c:
+            c.execute("INSERT OR REPLACE INTO publicados VALUES (?, ?, ?)", (chave, canal.id, m.id))
+        return m.jump_url
+
+    async def _republicar(self):
+        """Atualiza as tabelas e painéis que já estão no servidor."""
+        g = self.guild()
+        with self._db2() as c:
+            publicados = c.execute("SELECT chave, canal, msg FROM publicados").fetchall()
+        for chave, canal, msg in publicados:
+            tipo, _, pid = chave.partition(":")
+            alvo = self.tabela(pid) if tipo == "tabela" else self.painel(pid)
+            if not alvo or not g:
+                continue
+            marca = hashlib.sha1(json.dumps(alvo, sort_keys=True).encode()).hexdigest()
+            if self._marcas.get(chave) == marca:
+                continue
+            try:
+                envio = self._tabela_envio(alvo) if tipo == "tabela" else self._painel_envio(alvo)
+                c2 = g.get_channel(canal)
+                if c2 and (tipo == "tabela" or (alvo["msg"].get("modo") != "container")):
+                    await c2.get_partial_message(msg).edit(**({"content": None} | envio))
+                elif c2:
+                    await c2.get_partial_message(msg).edit(view=envio["view"])
+                self._marcas[chave] = marca
+            except discord.NotFound:
+                with self._db2() as c:
+                    c.execute("DELETE FROM publicados WHERE chave = ?", (chave,))
+            except (discord.HTTPException, ValueError) as e:
+                self._marcas[chave] = marca
+                print(f"[Cantinho] Não atualizei {chave}: {erro_legivel(e)}")
+
+    # ---- painéis de ticket
+    def painel(self, pid: str):
+        return next((p for p in self._lista_cfg("paineis") if p["id"] == pid), None)
+
+    def painel_do_canal(self, canal):
+        m = re.search(r"Painel: (\w+)", getattr(canal, "topic", None) or "")
+        return self.painel(m[1]) if m else None
+
+    def _painel_envio(self, p: dict) -> dict:
+        msg = p["msg"] | {"botoes": []}
+        if p["tipo"] == "menu" and p["opcoes"]:
+            item = ui.Select(custom_id=f"cantpainel:{p['id']}", placeholder=p.get("rotulo") or "Escolha uma opção", options=[
+                discord.SelectOption(label=o["nome"][:100], value=str(i), emoji=_emoji(o.get("emoji")),
+                                     description=(o.get("descricao") or "")[:100] or None)
+                for i, o in enumerate(p["opcoes"][:25])])
+        else:
+            item = ui.Button(custom_id=f"cantpainel:{p['id']}", label=p.get("rotulo") or p["nome"], emoji=_emoji(p.get("emoji")),
+                             style=ESTILOS.get(p.get("estilo"), discord.ButtonStyle.secondary))
+        saida = montar(msg, contexto(self.guild()))
+        if msg.get("modo") == "container":
+            saida["view"].add_item(ui.ActionRow(item))
+        else:
+            saida["view"] = ui.View(timeout=None).add_item(item)
+        return saida
+
+    async def _clique_painel(self, it: discord.Interaction, pid: str):
+        p = self.painel(pid)
+        if not p or not it.guild:
+            await it.response.send_message("❌ Este painel não existe mais.", ephemeral=True)
+            return
+        opcao, escolhidos = "", (it.data or {}).get("values") or []
+        if escolhidos:
+            i = _int(escolhidos[0])
+            if i >= len(p["opcoes"]):
+                await it.response.send_message("❌ Essa opção não existe mais.", ephemeral=True)
+                return
+            opcao = p["opcoes"][i]["nome"]
+        if p["um_por_vez"]:
+            aberto = self._ja_aberto(it.guild, it.user, pid)
+            if aberto:
+                await it.response.send_message(f"✿ Você já tem um ticket aberto aqui: {aberto.mention}", ephemeral=True)
+                return
+        if p["perguntas"]:
+            await it.response.send_modal(ModalPainel(self, p, opcao))
+        else:
+            await self.abrir_do_painel(it, p, opcao, [])
+
+    @staticmethod
+    def _ja_aberto(guild, user, pid):
+        return next((c for c in guild.text_channels if (c.topic or "").startswith(f"Ticket de {user.id} |")
+                     and f"Painel: {pid}" in c.topic and not c.name.startswith("✅")), None)
+
+    def _nome_do_painel(self, p: dict, user, opcao: str) -> tuple[str, int]:
+        base = _int(p.get("numero")) or 1
+        with self._db2() as c:
+            l = c.execute("SELECT base, n FROM contadores WHERE chave = ?", (p["id"],)).fetchone()
+            numero = l[1] + 1 if l and l[0] == base else base
+            c.execute("INSERT OR REPLACE INTO contadores VALUES (?, ?, ?)", (p["id"], base, numero))
+        nome = preencher(p["canal"], {"numero": str(numero), "user": user.name, "opcao": _slug(opcao), "painel": _slug(p["nome"])})
+        nome = re.sub(r"-{2,}", "-", re.sub(r"[\s#]+", "-", nome)).strip("-")[:100]
+        return nome or f"ticket-{numero}", numero
+
+    async def abrir_do_painel(self, it: discord.Interaction, p: dict, opcao: str, valores: list[str]):
+        await it.response.defer(ephemeral=True, thinking=True)
+        g, user = it.guild, it.user
+        if (g.id, user.id, p["id"]) in self._abrindo:
+            await it.followup.send("✿ Seu ticket já está sendo criado.", ephemeral=True)
+            return
+        self._abrindo.add((g.id, user.id, p["id"]))
+        try:
+            ver = dict(read_messages=True, send_messages=True, attach_files=True)
+            equipe = [r for r in (g.get_role(_int(x)) for x in p["cargos"]) if r] or [
+                r for r in (g.get_role(_int(self.g.get(k))) for k in ("ID_CARGO_OWNER", "ID_CARGO_ADM")) if r]
+            permissoes = {g.default_role: discord.PermissionOverwrite(read_messages=False),
+                          user: discord.PermissionOverwrite(**ver),
+                          g.me: discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_channels=True)}
+            permissoes |= {r: discord.PermissionOverwrite(**ver) for r in equipe}
+            cat = g.get_channel(_int(p["categoria"]) or _int(self.g.get("ID_CATEGORIA_TICKETS")))
+            nome, numero = self._nome_do_painel(p, user, opcao)
+            canal = await g.create_text_channel(
+                name=nome, category=cat if isinstance(cat, discord.CategoryChannel) else None, overwrites=permissoes,
+                topic=f"Ticket de {user.id} | Painel: {p['id']} | {p['nome']}{' · ' + opcao if opcao else ''}"[:1000])
+            await self._boas_vindas_ticket(canal, p, user, opcao, valores, numero, equipe)
+            await it.followup.send(f"✅ Ticket criado em {canal.mention}!", ephemeral=True)
+        except (discord.HTTPException, ValueError) as e:
+            await it.followup.send(f"❌ Não consegui abrir o ticket: {erro_legivel(e)}", ephemeral=True)
+        finally:
+            self._abrindo.discard((g.id, user.id, p["id"]))
+
+    async def _boas_vindas_ticket(self, canal, p, user, opcao, valores, numero, equipe):
+        linha = self.form_padrao.get("linha") or "**{pergunta}:** {resposta}"
+        respostas = "\n".join(preencher(linha, {"n": f"{n:02d}", "pergunta": q["nome"], "resposta": v or "não informado"})
+                              for n, (q, v) in enumerate(zip(p["perguntas"], valores), 1))
+        ctx = contexto(canal.guild, user) | {"respostas": respostas, "opcao": opcao or p["nome"], "painel": p["nome"],
+                                             "numero": str(numero), "cliente": user.mention, "motivo": opcao or p["nome"]}
+        try:
+            embed = montar((p.get("abertura") or {}) | {"modo": "embed", "botoes": []}, ctx).get("embed")
+        except ValueError:
+            embed = None
+        embed = embed or discord.Embed(description=f"Olá, {user.mention}! Logo alguém da equipe vai te atender.",
+                                       color=_cor(self.g.get("COR_CANTINHO")))
+        self.conferir_ticket(embed, {"perguntas": p["perguntas"]}, valores)
+        controles = self.g.get("ControlesTicketView")
+        texto = user.mention + (" " + " ".join(r.mention for r in equipe) if p["mencionar"] else "")
+        m = await canal.send(texto[:2000], embed=embed, allowed_mentions=discord.AllowedMentions(users=True, roles=True),
+                             **({"view": controles()} if controles else {}))
+        try:
+            await m.pin()
+        except discord.HTTPException:
+            pass
+        for nome, args in (("registrar_abertura_ticket_mensal", (user, canal)),
+                           ("excluir_cupom_terca_ativo", ("ticket aberto por cliente",))):
+            fn = self.g.get(nome)
+            if fn:
+                try:
+                    await fn(*args)
+                except Exception as e:
+                    print(f"[Cantinho] {nome}: {erro_legivel(e)}")
+
+    def categoria_final(self, canal) -> int:
+        """Para onde o ticket vai depois do /feedback: a do painel, ou a geral."""
+        p = self.painel_do_canal(canal)
+        return _int((p or {}).get("categoria_final")) or _int(self.g.get("ID_CATEGORIA_FINALIZADOS"))
+
+    def canal_transcript(self, canal) -> int:
+        p = self.painel_do_canal(canal)
+        return _int((p or {}).get("canal_transcript")) or _int(self.g.get("ID_CANAL_LOGS"))
+
+    # ---- fechamento do ticket
+    def tempo_fechar(self) -> int:
+        """Quanto tempo o fechamento deve levar, pela média dos últimos."""
+        try:
+            return max(8, round(float(self._guardado("tempo_fechar") or 10)))
+        except ValueError:
+            return 10
+
+    def anotar_fechar(self, segundos: float):
+        self._guardado("tempo_fechar", round((self.tempo_fechar() * 2 + min(segundos, 300)) / 3, 1))
+
+    def fechando(self, canal_id: int) -> bool:
+        """True se esse ticket já está sendo fechado."""
+        if time.time() - self._fechando.get(canal_id, 0) < 180:
+            return True
+        self._fechando[canal_id] = time.time()
+        return False
+
+    # ---- parcerias
+    def anotar_parceria(self, msg: discord.Message, servidor: str = ""):
+        with self._db2() as c:
+            c.execute("INSERT OR IGNORE INTO parcerias VALUES (?, ?, ?, ?, ?)",
+                      (msg.id, msg.guild.id, msg.author.id, str(servidor or "")[:100], int(msg.created_at.timestamp())))
+
+    def promotores(self, g) -> list[dict]:
+        agora = datetime.now(_BRT)
+        hoje = agora.replace(hour=0, minute=0, second=0, microsecond=0)
+        semana, mes = hoje - timedelta(days=hoje.weekday()), hoje.replace(day=1)
+        with self._db2() as c:
+            linhas = c.execute("SELECT promotor, COUNT(*), SUM(at >= ?), SUM(at >= ?), MAX(at) FROM parcerias WHERE guild = ? "
+                               "GROUP BY promotor", (int(mes.timestamp()), int(semana.timestamp()), g.id)).fetchall()
+        lista = [{"id": str(p), "total": t, "mes": m or 0, "semana": s or 0, "ultima": u} for p, t, m, s, u in linhas]
+        cargo = g.get_role(_int(self.g.get("ID_CARGO_PROMOTOR")))
+        tem = {x["id"] for x in lista}
+        lista += [{"id": str(m.id), "total": 0, "mes": 0, "semana": 0, "ultima": 0} for m in (cargo.members if cargo else [])
+                  if not m.bot and str(m.id) not in tem]
+        for x in lista:
+            m = g.get_member(int(x["id"]))
+            x["nome"] = m.display_name if m else "Saiu do servidor"
+        return sorted(lista, key=lambda x: (-x["total"], x["nome"].lower()))
+
+    def embed_promotores(self, g, membro=None, cor=0) -> discord.Embed:
+        lista = self.promotores(g)
+        e = discord.Embed(color=cor)
+        if membro:
+            x = next((x for x in lista if x["id"] == str(membro.id)), None) or {"total": 0, "mes": 0, "semana": 0, "ultima": 0}
+            with self._db2() as c:
+                ult = c.execute("SELECT servidor, at, msg FROM parcerias WHERE guild = ? AND promotor = ? ORDER BY at DESC LIMIT 5",
+                                (g.id, membro.id)).fetchall()
+            canal = _int(self.g.get("ID_CANAL_PARCERIAS"))
+            e.title = "Parcerias do promotor"
+            e.description = membro.mention
+            e.set_thumbnail(url=membro.display_avatar.url)
+            for nome, k in (("Total", "total"), ("Este mês", "mes"), ("Esta semana", "semana")):
+                e.add_field(name=nome, value=f"**{x[k]}**")
+            if ult:
+                e.add_field(name="Últimas", inline=False, value="\n".join(
+                    f"• [{discord.utils.escape_markdown(s or 'Parceria')[:60]}](https://discord.com/channels/{g.id}/{canal}/{m}) <t:{a}:R>"
+                    for s, a, m in ult)[:1024])
+            return e
+        e.title = "Promotores"
+        linhas = [f"`{n:02d}` <@{x['id']}> — **{x['total']}** parcerias · {x['mes']} no mês · {x['semana']} na semana"
+                  for n, x in enumerate(lista[:30], 1)]
+        e.description = "\n".join(linhas) or "Ainda não tem nenhuma parceria contada."
+        e.set_footer(text=f"{sum(x['total'] for x in lista)} parcerias no total")
+        return e
+
+    async def contar_parcerias_antigas(self, de_novo=False) -> int:
+        """Conta as parcerias postadas antes desta versão: são as mensagens que o bot respondeu no canal."""
+        g, canal_id = self.guild(), _int(self.g.get("ID_CANAL_PARCERIAS"))
+        canal = g.get_channel(canal_id) if g and canal_id else None
+        if not isinstance(canal, discord.TextChannel) or (not de_novo and self._guardado(f"parcerias:{canal_id}")):
+            return 0
+        respondidas, mensagens = set(), {}
+        async for m in canal.history(limit=10000):
+            if m.author.id == self.bot.user.id and m.reference and m.reference.message_id:
+                respondidas.add(m.reference.message_id)
+            elif not m.author.bot:
+                mensagens[m.id] = m
+        nome = self.g.get("_extrair_nome_servidor_parceria")
+        achadas = [mensagens[i] for i in respondidas if i in mensagens]
+        for m in achadas:
+            self.anotar_parceria(m, nome(m.content) if nome else "")
+        self._guardado(f"parcerias:{canal_id}", len(achadas))
+        return len(achadas)
+
+    # ---- cargos por quantidade de boosts
+    # O Discord não conta para os bots quantos boosts cada pessoa deu. O bot conta pelas mensagens de boost do servidor.
+    def boosts_de(self, g, uid) -> int:
+        with self._db2() as c:
+            l = c.execute("SELECT n FROM boosts WHERE guild = ? AND uid = ?", (g.id, uid)).fetchone()
+        return l[0] if l else 0
+
+    async def definir_boosts(self, m: discord.Member, n: int):
+        with self._db2() as c:
+            c.execute("INSERT OR REPLACE INTO boosts VALUES (?, ?, ?)", (m.guild.id, m.id, max(0, min(n, 99))))
+        cfg = self.secao("boostcargos")
+        for chave, minimo in (("c1", 1), ("c2", 2)):
+            cargo = m.guild.get_role(_int(cfg.get(chave)))
+            if not cargo or (cargo in m.roles) == (n >= minimo):
+                continue
+            try:
+                await self._mexer_cargo(m.guild, m, cargo.id, dar=n >= minimo)
+                self.avisos.pop("boost", None)
+            except (discord.HTTPException, ValueError) as e:
+                self.avisos["boost"] = f"Cargo de boost {cargo.name}: {erro_legivel(e)}"
+
+    async def _contou_boost(self, msg: discord.Message):
+        novos = _int(msg.content.strip()) if msg.content.strip().isdigit() else 1
+        await self.definir_boosts(msg.author, self.boosts_de(msg.guild, msg.author.id) + max(1, novos))
+
+    async def sincronizar_boosts(self, de_novo=False):
+        """Confere quem está dando boost agora e entrega os cargos certos."""
+        g = self.guild()
+        if not g:
+            return
+        ativos = [m for m in g.members if m.premium_since]
+        faltam = {m.id: m for m in ativos if de_novo or not self.boosts_de(g, m.id)}
+        achados: dict[int, int] = {}
+        if faltam and g.system_channel:
+            try:
+                async for msg in g.system_channel.history(limit=5000, after=min(m.premium_since for m in faltam.values()) - timedelta(minutes=5)):
+                    if msg.type.name.startswith("premium_guild") and msg.author.id in faltam \
+                            and msg.created_at >= faltam[msg.author.id].premium_since - timedelta(minutes=5):
+                        achados[msg.author.id] = achados.get(msg.author.id, 0) + (int(msg.content) if msg.content.strip().isdigit() else 1)
+            except discord.HTTPException as e:
+                print(f"[Boost] Não li o canal do sistema: {erro_legivel(e)}")
+        for m in ativos:
+            await self.definir_boosts(m, max(1, achados.get(m.id, 0)) if m.id in faltam else self.boosts_de(g, m.id))
+        with self._db2() as c:
+            antigos = [u for (u,) in c.execute("SELECT uid FROM boosts WHERE guild = ? AND n > 0", (g.id,))]
+        quem = {m.id for m in ativos}
+        for uid in antigos:
+            m = g.get_member(uid)
+            if uid not in quem and m:
+                await self.definir_boosts(m, 0)
+
+    def _boosts_info(self, g) -> list[dict]:
+        return [{"id": str(m.id), "nome": m.display_name, "n": self.boosts_de(g, m.id)} for m in g.members if m.premium_since][:100]
+
+    # ---- pedidos do site
+    async def _pedido_extra(self, g, a: dict):
+        """Devolve o link, ou None se não é um pedido daqui."""
+        fazer, canal = a.get("fazer"), g.get_channel(_int(a.get("canal")))
+        if fazer == "tabela_publicar":
+            t = self.tabela(a.get("pid"))
+            nativa = self.g.get("_publicar_tabela_site")
+            if a.get("pid") in ("script", "manual", "slot1", "slot2") and nativa:
+                if not isinstance(canal, discord.TextChannel):
+                    raise ValueError("Escolha um canal de texto.")
+                return await nativa(g, a["pid"], canal)
+            if not t:
+                raise ValueError("Salve a tabela antes de mandar.")
+            return await self._publicar(f"tabela:{t['id']}", canal, self._tabela_envio(t))
+        if fazer == "tabela_salvar":
+            fn = self.g.get("_salvar_tabela_site")
+            if not fn:
+                raise ValueError("Este bot não tem essa tabela.")
+            await fn(g, a["tabela"])
+            return ""
+        if fazer == "painel_publicar":
+            p = self.painel(a.get("pid"))
+            if not p:
+                raise ValueError("Salve o painel antes de mandar.")
+            return await self._publicar(f"painel:{p['id']}", canal, self._painel_envio(p))
+        if fazer == "parcerias_contar":
+            self._fundo = asyncio.create_task(self.contar_parcerias_antigas(de_novo=True))  # demora, não segura o site
+            return ""
+        if fazer == "boosts_contar":
+            self._fundo2 = asyncio.create_task(self.sincronizar_boosts(de_novo=True))
+            return ""
+        if fazer == "boost_definir":
+            m = g.get_member(_int(a.get("pid")))
+            if not m:
+                raise ValueError("Essa pessoa não está no servidor.")
+            await self.definir_boosts(m, _int(a.get("n")))
+            return ""
+        return None
+
+    async def _tarefas_iniciais(self):
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(20)  # espera a lista de membros carregar
+        for nome, fn in (("Parcerias", self.contar_parcerias_antigas), ("Boost", self.sincronizar_boosts),
+                         ("Painéis", self._republicar)):
+            try:
+                await fn()
+            except Exception as e:
+                print(f"[{nome}] {erro_legivel(e)}")
+
+
+class Cantinho(_Extras):
     """
     campos: lista de dicts {chave, rotulo, grupo, tipo, vars, ajuda?}
       tipo: canal, voz, categoria, forum, cargo (um) | categorias, cargos (vários) | imagem, texto, emoji
@@ -329,6 +779,7 @@ class Cantinho:
         self.textos, self.listas, self.form_padrao = textos, listas, formulario or {}
         self._cat, self._originais, self._desc_original, self._listas_orig = None, {}, {}, {}
         self._descricoes_mudaram = False
+        self._marcas, self._abrindo, self._fechando = {}, set(), {}
         self.padroes_fn = padroes or (lambda guild: {})
         self.guild_padrao = guild_padrao
         self.abrir_ticket, self.abrir_suporte = abrir_ticket, abrir_suporte
@@ -378,6 +829,7 @@ class Cantinho:
         ):
             self.bot.add_listener(fn, nome)
         self._tarefa = asyncio.create_task(self._laco())
+        self._tarefa3 = asyncio.create_task(self._tarefas_iniciais())
         if self.sorteio:
             self._tarefa2 = asyncio.create_task(self._laco_sorteios())
 
@@ -467,7 +919,8 @@ class Cantinho:
             info.setdefault("padroes", {}).update(login=LOGIN_PADRAO, formulario=self.form_padrao)
             if self._cat is None:
                 self._cat = self._catalogo()
-            info |= {"textos": self._cat, "listas": self._listas_info()}
+            info |= {"textos": self._cat, "listas": self._listas_info(),
+                     "tabelas": self._tabelas_info(g), "promotores": self.promotores(g)[:100], "boosters": self._boosts_info(g)}
         return info
 
     # ---- conversa com o site
@@ -491,6 +944,7 @@ class Cantinho:
                     print("[Cantinho] Conectado ao site.")
                 falhas = 0
                 if "cfg" in r:
+                    antes = self.secao("boostcargos")
                     self.cfg, self.versao = r["cfg"], r["versao"]
                     ARQ_CACHE.write_text(json.dumps({"cfg": self.cfg, "versao": self.versao}, ensure_ascii=False),
                                          "utf-8")
@@ -499,6 +953,9 @@ class Cantinho:
                     if self._descricoes_mudaram:
                         await self.bot.tree.sync()
                     await self._atualizar_comandos()
+                    await self._republicar()
+                    if self.secao("boostcargos") != antes:
+                        await self.sincronizar_boosts()
                 for a in r.get("acoes") or []:
                     self._resultados.append(await self._executar_pedido(a))
             except asyncio.CancelledError:
@@ -517,6 +974,9 @@ class Cantinho:
             if str(a.get("tipo", "")).startswith("sorteio_"):
                 return {"id": a["id"], "ok": True, "link": await self._pedido_sorteio(g, a)}
             if a.get("tipo") == "extra":
+                link = await self._pedido_extra(g, a)
+                if link is not None:
+                    return {"id": a["id"], "ok": True, "link": link}
                 if not self.extra:
                     raise ValueError("Este bot não tem essa opção.")
                 return {"id": a["id"], "ok": True, "link": await self.extra(g, a) or ""}
@@ -755,6 +1215,11 @@ class Cantinho:
             await self._cargo_automatico(depois)  # aceitou as regras do servidor
         if antes.premium_since is None and depois.premium_since is not None:
             await self._boost(depois)
+            await asyncio.sleep(3)  # a mensagem de boost do servidor chega junto e já conta
+            if not self.boosts_de(depois.guild, depois.id):
+                await self.definir_boosts(depois, 1)
+        elif antes.premium_since and depois.premium_since is None:
+            await self.definir_boosts(depois, 0)
         if antes.nick != depois.nick:
             await self._nome(depois, "Trocou o apelido", antes.nick, depois.nick)
         if antes.guild_avatar != depois.guild_avatar:
@@ -1056,6 +1521,7 @@ class Cantinho:
             return
         if msg.type.name.startswith("premium_guild") and isinstance(msg.author, discord.Member):
             await self._boost(msg.author)
+            await self._contou_boost(msg)
             return
         if msg.author.bot:
             return
@@ -1086,6 +1552,12 @@ class Cantinho:
         cid = (it.data or {}).get("custom_id", "") if it.type == discord.InteractionType.component else ""
         if cid.startswith("cantsorteio:"):
             await self._participar(it, cid.split(":", 1)[1])
+            return
+        if cid.startswith("canttab:"):
+            await self._clique_tabela(it, cid)
+            return
+        if cid.startswith("cantpainel:"):
+            await self._clique_painel(it, cid.split(":", 1)[1])
             return
         if not cid.startswith("cantinho:"):
             return
