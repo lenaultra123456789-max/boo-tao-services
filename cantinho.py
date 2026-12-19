@@ -328,19 +328,57 @@ def _slug(t) -> str:
     return re.sub(r"[^a-z0-9]+", "-", sem_acento.lower()).strip("-")
 
 
+# nomes que dizem qual painel novo fica no lugar do antigo
+NOME_SUPORTE = r"suporte|ajuda|duvida"
+NOME_PEDIDO = r"compra|pedido|servico|orcamento|giro|farm|ticket|atendimento"
+
+
+class _Escolha:
+    """Pergunta de escolher: lê a opção marcada como se fosse um texto."""
+
+    def __init__(self, item):
+        self.item = item
+
+    @property
+    def value(self) -> str:
+        v = getattr(self.item, "value", None) or (getattr(self.item, "values", None) or [""])[0]
+        return str(v or "")
+
+
+def campos_formulario(modal: ui.Modal, perguntas: list[dict], curto: int, longo: int) -> list:
+    """Põe as perguntas do site no formulário: de escrever ou de escolher."""
+    campos, rotulo = [], getattr(ui, "Label", None)  # discord.py 2.6+
+    tem = bool(rotulo) and any(p.get("tipo") == "opcoes" and p.get("opcoes") for p in perguntas[:5])
+    for p in perguntas[:5]:
+        texto, dica, ops = p["pergunta"][:45], p.get("dica") or None, p.get("opcoes") or []
+        obrig = bool(p.get("obrigatoria"))
+        if tem and p.get("tipo") == "opcoes" and ops:
+            ops = [{"label": o["nome"][:100], "value": o["nome"][:100], "description": (o.get("descricao") or "")[:100] or None} for o in ops[:25]]
+            if hasattr(ui, "RadioGroup") and 2 <= len(ops) <= 10:  # discord.py 2.7+
+                item = ui.RadioGroup(required=obrig, options=[discord.RadioGroupOption(**o) for o in ops])
+            else:
+                item = ui.Select(required=obrig, min_values=1 if obrig else 0, max_values=1, placeholder="Escolha uma opção",
+                                 options=[discord.SelectOption(**o) for o in ops])
+            modal.add_item(rotulo(text=texto, description=dica, component=item))
+            campos.append(_Escolha(item))
+            continue
+        if not dica and ops:
+            dica = " ou ".join(o["nome"] for o in ops)[:100]  # biblioteca antiga: vira pergunta de escrever
+        k = dict(placeholder=dica, required=obrig, max_length=longo if p.get("longa") else curto,
+                 style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short)
+        campo = ui.TextInput(**k) if tem else ui.TextInput(label=texto, **k)
+        modal.add_item(rotulo(text=texto, component=campo) if tem else campo)
+        campos.append(campo)
+    return campos
+
+
 class ModalPainel(ui.Modal):
     """Formulário de um painel de ticket criado no site."""
 
     def __init__(self, cantinho, painel: dict, opcao: str):
         super().__init__(title=(painel["nome"] or "Abrir ticket")[:45])
         self.cantinho, self.painel, self.opcao = cantinho, painel, opcao
-        self.campos = []
-        for p in painel["perguntas"][:5]:
-            campo = ui.TextInput(label=p["pergunta"][:45], placeholder=p.get("dica") or None,
-                                 style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short,
-                                 required=bool(p.get("obrigatoria")), max_length=600 if p.get("longa") else 150)
-            self.campos.append(campo)
-            self.add_item(campo)
+        self.campos = campos_formulario(self, painel["perguntas"], 150, 600)
 
     async def on_submit(self, it: discord.Interaction):
         await self.cantinho.abrir_do_painel(it, self.painel, self.opcao, [c.value.strip() for c in self.campos])
@@ -484,8 +522,53 @@ class _Extras:
                 await it.response.send_message("❌ Essa opção não existe mais.", ephemeral=True)
                 return
             opcao = p["opcoes"][i]["nome"]
+        await self._segue_painel(it, p, opcao)
+
+    # ---- /painel e /suporte antigos: quando existe um painel novo no lugar, é ele que vale
+    def painel_no_lugar(self, qual: str):
+        """Painel novo que substitui o antigo ("pedido" ou "suporte"), escolhido no site ou achado pelo nome."""
+        escolha = self.secao("paineis_antigos").get(qual) or "auto"
+        if escolha != "auto":
+            return None if escolha == "antigo" else self.painel(escolha)
+        achados = [p for p in self._lista_cfg("paineis") if re.search(NOME_SUPORTE, _slug(p["nome"]))]
+        if qual != "suporte":
+            achados = [p for p in self._lista_cfg("paineis") if p not in achados and re.search(NOME_PEDIDO, _slug(p["nome"]))]
+        return achados[0] if achados else None
+
+    async def usar_novo(self, it: discord.Interaction, qual: str, escolha: str = "") -> bool:
+        """Clique em um painel antigo. Devolve True se o painel novo assumiu."""
+        p = self.painel_no_lugar(qual) if it.guild else None
+        if not p:
+            return False
+        if p["tipo"] == "menu" and p["opcoes"]:
+            alvo = _slug(escolha)
+            opcao = next((o["nome"] for o in p["opcoes"] if alvo and _slug(o["nome"]) and
+                          (_slug(o["nome"]) in alvo or alvo in _slug(o["nome"]))), "")
+            if not opcao:
+                await it.response.send_message(**self._painel_envio(p), ephemeral=True)
+                return True
+            await self._segue_painel(it, p, opcao)
+        else:
+            await self._segue_painel(it, p, "")
+        return True
+
+    async def mandar_novo(self, it: discord.Interaction, qual: str, canal=None) -> bool:
+        """/painel e /suporte: manda o painel novo, que depois se atualiza sozinho quando ela salva no site."""
+        p = self.painel_no_lugar(qual) if it.guild else None
+        canal = canal or it.channel
+        if not p or not isinstance(canal, discord.TextChannel):
+            return False
+        await it.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self._publicar(f"painel:{p['id']}", canal, self._painel_envio(p))
+            await it.followup.send(f"✅ Painel **{p['nome']}** enviado em {canal.mention}. Ele é editado no site, em Tickets.", ephemeral=True)
+        except (discord.HTTPException, ValueError) as e:
+            await it.followup.send(f"❌ Não consegui enviar o painel: {erro_legivel(e)}", ephemeral=True)
+        return True
+
+    async def _segue_painel(self, it: discord.Interaction, p: dict, opcao: str):
         if p["um_por_vez"]:
-            aberto = self._ja_aberto(it.guild, it.user, pid)
+            aberto = self._ja_aberto(it.guild, it.user, p["id"])
             if aberto:
                 await it.response.send_message(f"✿ Você já tem um ticket aberto aqui: {aberto.mention}", ephemeral=True)
                 return
@@ -792,6 +875,7 @@ class Cantinho(_Extras):
         self.avisos: dict[str, str] = {}
         self._meus: dict[int, list[str]] = {}
         self._assin_cmds = None
+        self._nativos = {}  # comandos que vêm no código do bot
         self._boost_visto: dict[int, float] = {}
         self._tarefa = None
         self._resultados: list[dict] = []
@@ -812,6 +896,7 @@ class Cantinho(_Extras):
             else:
                 print("[Cantinho] Falta a variável CANTINHO. Pegue no site, em Conexão. "
                       "Até lá o bot usa a última configuração salva.")
+        self._aplicar_desligados()
         antes = self.bot.tree.interaction_check
 
         async def checar(interaction: discord.Interaction) -> bool:
@@ -916,6 +1001,8 @@ class Cantinho(_Extras):
                 info["padroes"] = self.padroes_fn(g)
             except Exception as e:
                 print(f"[Cantinho] Modelos do bot: {e}")
+            info["comandos_bot"] = [{"nome": n, "descricao": c.description} for n, c in sorted(
+                (self._nativos or {}).items())]
             info.setdefault("padroes", {}).update(login=LOGIN_PADRAO, formulario=self.form_padrao)
             if self._cat is None:
                 self._cat = self._catalogo()
@@ -950,7 +1037,7 @@ class Cantinho(_Extras):
                                          "utf-8")
                     self.aplicar()
                     self._cat = None  # os textos originais citam cargos escolhidos no site
-                    if self._descricoes_mudaram:
+                    if self._aplicar_desligados() or self._descricoes_mudaram:
                         await self.bot.tree.sync()
                     await self._atualizar_comandos()
                     await self._republicar()
@@ -1107,6 +1194,9 @@ class Cantinho(_Extras):
     def formulario(self) -> dict:
         salvo = self.secao("formulario")
         return self.form_padrao | {k: v for k, v in salvo.items() if v}
+
+    def campos_formulario(self, modal, perguntas: list[dict]) -> list:
+        return campos_formulario(modal, perguntas, 100, 400)
 
     def opcoes(self, qual: str) -> list[discord.SelectOption]:
         return [discord.SelectOption(label=o["nome"][:100], description=(o.get("descricao") or "")[:100] or None,
@@ -1405,6 +1495,21 @@ class Cantinho(_Extras):
     @staticmethod
     def _usa_alvo(c) -> bool:
         return any(a.get("em") == "alvo" for a in c.get("acoes") or []) or "{alvo" in json.dumps(c)
+
+    def _aplicar_desligados(self) -> bool:
+        """Tira do servidor os comandos do bot que foram desligados no site e devolve os religados."""
+        tree, mudou = self.bot.tree, False
+        ativos = {c.name: c for c in tree.get_commands() if isinstance(c, (app_commands.Command, app_commands.Group))}
+        self._nativos |= ativos
+        fora = set(self.cfg.get("cmds_off") or [])
+        for nome, cmd in self._nativos.items():
+            if nome in fora and nome in ativos:
+                tree.remove_command(nome)
+                mudou = True
+            elif nome not in fora and nome not in ativos:
+                tree.add_command(cmd)
+                mudou = True
+        return mudou
 
     async def _atualizar_comandos(self):
         g = self.guild()

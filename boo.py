@@ -577,11 +577,14 @@ FORMULARIO_PADRAO = {
         {"id": "servico", "pergunta": "୨ . Qual o tipo de serviço desejado?", "nome": "Serviço desejado",
          "dica": "Ex: giros, exploração, farm, build...", "longa": True, "obrigatoria": True},
         {"id": "metodo", "pergunta": "୨ . Método desejado (Script ou Manual)?", "nome": "Método",
-         "dica": "Script (mais rápido) ou Manual (seguro)", "longa": False, "obrigatoria": True},
+         "dica": "", "longa": False, "obrigatoria": True, "tipo": "opcoes", "opcoes": [
+             {"nome": "Manual", "descricao": "Feito à mão, sem risco de ban"},
+             {"nome": "Script", "descricao": "Mais rápido e barato, mas tem risco de ban"}]},
         {"id": "banner", "pergunta": "୨ . O pedido é para este banner?", "nome": "Para este banner?",
          "dica": "Sim (dias restantes) ou Não", "longa": False, "obrigatoria": True},
         {"id": "prioridade", "pergunta": "୨ . Deseja taxa de prioridade?", "nome": "Taxa de prioridade",
-         "dica": "Reduz o prazo de entrega em 25%", "longa": False, "obrigatoria": True},
+         "dica": "Reduz o prazo de entrega em 25%", "longa": False, "obrigatoria": True, "tipo": "opcoes", "opcoes": [
+             {"nome": "Não", "descricao": ""}, {"nome": "Sim", "descricao": "Com a taxa de prioridade"}]},
     ],
     # como cada resposta aparece na mensagem de abertura do ticket
     "linha": "⪩⠀﹒⠀❜<:v_lacinho:1580280717093503148> ⠀﹒⠀{pergunta}: {resposta}",
@@ -609,17 +612,7 @@ class FormularioTicketModal(discord.ui.Modal):
         self.form = CANTINHO.formulario()
         super().__init__(title=self.form["titulo"].replace("{jogo}", jogo_selecionado)[:45] or "Abrir Ticket")
         self.jogo = jogo_selecionado
-        self.campos = []
-        for p in self.form["perguntas"][:5]:
-            campo = discord.ui.TextInput(
-                label=p["pergunta"][:45],
-                placeholder=p.get("dica") or None,
-                style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short,
-                required=bool(p.get("obrigatoria")),
-                max_length=400 if p.get("longa") else 100,
-            )
-            self.campos.append(campo)
-            self.add_item(campo)
+        self.campos = CANTINHO.campos_formulario(self, self.form["perguntas"])
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -716,6 +709,8 @@ class SeletorJogoSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction):
         jogo = self.values[0]
+        if await CANTINHO.usar_novo(interaction, "pedido", jogo):
+            return
         await interaction.response.send_modal(FormularioTicketModal(jogo))
 
 
@@ -728,6 +723,8 @@ class NovoPedidoView(discord.ui.View):
     @discord.ui.button(label="⚘१﹒⠀Fazer novo pedido﹑ 𖹭", style=discord.ButtonStyle.primary,
                        custom_id="boo_novo_pedido")
     async def novo_pedido(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if await CANTINHO.usar_novo(interaction, "pedido"):
+            return
         v = discord.ui.View(timeout=600)
         v.add_item(SeletorJogoSelect())
         await interaction.response.send_message(
@@ -2289,6 +2286,8 @@ async def cmd_entrega(
     or (isinstance(i.user, discord.Member) and i.user.guild_permissions.administrator)
 )
 async def enviar_painel(interaction: discord.Interaction):
+    if await CANTINHO.mandar_novo(interaction, "pedido"):
+        return
     await interaction.response.send_message(TX("enviar_painel:resposta:da4b354c", "✅ Enviando o painel..."), ephemeral=True)
 
     embed = discord.Embed(
@@ -3313,6 +3312,8 @@ class PainelSuporteView(discord.ui.View):
     async def btn_abrir_suporte(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
+        if await CANTINHO.usar_novo(interaction, "suporte"):
+            return
         embed_escolha = discord.Embed(
             description=(
                 TX("PainelSuporteView.btn_abrir_suporte:descricao:4479c5c5", ("**» . ’▯ . Motivo da abertura `*`\n\n"
@@ -3359,6 +3360,8 @@ async def cmd_suporte(
         )
         return
 
+    if await CANTINHO.mandar_novo(interaction, "suporte", destino):
+        return
     await interaction.response.defer(ephemeral=True)
     arquivo_banner = await _baixar_banner_suporte()
 
@@ -5857,12 +5860,16 @@ CAMPOS_CANTINHO = [
 
 async def _cantinho_abrir_ticket(interaction: discord.Interaction):
     """Botão "abrir ticket" dos modelos do site."""
+    if await CANTINHO.usar_novo(interaction, "pedido"):
+        return
     v = discord.ui.View(timeout=600)
     v.add_item(SeletorJogoSelect())
     await interaction.response.send_message(TX("_cantinho_abrir_ticket:resposta:c56552ec", "✿ Escolha o jogo do seu pedido."), view=v, ephemeral=True)
 
 
 async def _cantinho_abrir_suporte(interaction: discord.Interaction):
+    if await CANTINHO.usar_novo(interaction, "suporte"):
+        return
     await interaction.response.send_message(
         TX("_cantinho_abrir_suporte:resposta:fa4335d0", "✿ Escolha o motivo e aperte **Enviar**."), view=FormularioSuporteSelectView(), ephemeral=True
     )
