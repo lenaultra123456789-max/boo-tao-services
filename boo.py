@@ -463,7 +463,7 @@ async def registrar_abertura_ticket_mensal(
                 await membro.add_roles(cargo, reason=f"Abriu {total_mes} tickets em {mes}")
                 if canal_aviso:
                     await canal_aviso.send(
-                        TX("registrar_abertura_ticket_mensal:resposta:71cd7693", f"🍵 Parabéns {membro.mention}! Você abriu **{total_mes} tickets** em `{mes}` e recebeu o cargo **{cargo.name}** para descontos nos cupons de fidelidade!", membro=membro.mention, total_mes=total_mes, mes=mes, nome_do_cargo=cargo.name)
+                        TX("registrar_abertura_ticket_mensal:resposta:71cd7693", f"🍵 Parabéns {membro.mention}! Você abriu **{total_mes} tickets** em `{mes}` e recebeu o cargo **{cargo.name}**!", membro=membro.mention, total_mes=total_mes, mes=mes, nome_do_cargo=cargo.name)
                     )
             except discord.Forbidden:
                 print("Sem permissão para adicionar o cargo de fidelidade.")
@@ -572,8 +572,6 @@ def montar_embed_galeria_feedback() -> discord.Embed:
 FORMULARIO_PADRAO = {
     "titulo": "Abrir Ticket: {jogo}",
     "perguntas": [
-        {"id": "cupom", "pergunta": "୨ . Possui cupom de desconto?", "nome": "Cupom de desconto",
-         "dica": "Se sim digite aqui, caso contrário digite Não", "longa": False, "obrigatoria": True},
         {"id": "servico", "pergunta": "୨ . Qual o tipo de serviço desejado?", "nome": "Serviço desejado",
          "dica": "Ex: giros, exploração, farm, build...", "longa": True, "obrigatoria": True},
         {"id": "metodo", "pergunta": "୨ . Método desejado (Script ou Manual)?", "nome": "Método",
@@ -5899,7 +5897,7 @@ def _padroes_cantinho(guild: discord.Guild) -> dict:
 TEXTOS_CANTINHO = [
     {'k': 'checar_permissao_global:resposta:b6088804', 'g': 'Aviso de quem não tem permissão', 'p': 'resposta', 'e': 0, 'x': "'❌ Apenas **Farms** e a **equipe** podem usar `/feedback`.'", 'v': []},
     {'k': 'checar_permissao_global:resposta:2d81fa18', 'g': 'Aviso de quem não tem permissão', 'p': 'resposta', 'e': 0, 'x': "'❌ Apenas a **dona** e a **equipe** podem usar este comando.'", 'v': []},
-    {'k': 'registrar_abertura_ticket_mensal:resposta:71cd7693', 'g': 'Cliente ganhou o cargo de fidelidade', 'p': 'resposta', 'e': 0, 'x': "f'🍵 Parabéns {{membro}}! Você abriu **{{total_mes}} tickets** em `{{mes}}` e recebeu o cargo **{{nome_do_cargo}}** para descontos nos cupons de fidelidade!'", 'v': ['membro', 'total_mes', 'mes', 'nome_do_cargo']},
+    {'k': 'registrar_abertura_ticket_mensal:resposta:71cd7693', 'g': 'Cliente ganhou o cargo de fidelidade', 'p': 'resposta', 'e': 0, 'x': "f'🍵 Parabéns {{membro}}! Você abriu **{{total_mes}} tickets** em `{{mes}}` e recebeu o cargo **{{nome_do_cargo}}**!'", 'v': ['membro', 'total_mes', 'mes', 'nome_do_cargo']},
     {'k': 'CargosFarmView._alternar_cargo:resposta:d9ff57a2', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "'❌ Este botão só funciona dentro do servidor.'", 'v': []},
     {'k': 'CargosFarmView._alternar_cargo:resposta:7a5fbff4', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "f'❌ Cargo de {{nome_modalidade}} não encontrado. Avise a administração!'", 'v': ['nome_modalidade']},
     {'k': 'CargosFarmView._alternar_cargo:resposta:2f7f1047', 'g': 'Painel dos cargos de farm', 'p': 'resposta', 'e': 0, 'x': "f'🗑️ Cargo {{cargo}} removido!'", 'v': ['cargo']},

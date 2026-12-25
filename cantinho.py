@@ -9,6 +9,7 @@ O que ele faz no bot:
   - manda os transcripts para o cantinho certo
   - sorteios montados pelo site (só nos bots com sorteio=True)
   - tabelas de valores, painéis de ticket, contagem de parcerias e cargos por boost
+  - fixados: mensagens que ficam sempre por último no canal
 
 Você não precisa editar este arquivo. Tudo é configurado pelo site.
 """
@@ -323,6 +324,30 @@ def embed_ficha(respostas: list[tuple[str, str, bool]], cor) -> discord.Embed:
 _BRT = timezone(timedelta(hours=-3))
 
 
+def ler_giros(texto: str) -> list[dict]:
+    """Lê "10 giros: R$ 14,00" do texto da tabela. Quando a quantidade recomeça, é a outra faixa de exploração."""
+    grupos = []
+    for q, v in re.findall(r"(\d{1,4})\s*giros?\W{0,25}?R\$\s*(\d{1,5}(?:[.,]\d{1,3})*)", texto.replace("\\n", "\n"), re.I):
+        v = v.replace(".", "").replace(",", ".") if "," in v else re.sub(r"\.(?=\d{3}$)", "", v)
+        if not grupos or int(q) <= max(grupos[-1]):
+            grupos.append({})
+        grupos[-1][int(q)] = float(v)
+    # a conta precisa do 5 e do 60
+    return grupos if 1 <= len(grupos) <= 2 and all({5, 60} <= set(g) for g in grupos) else []
+
+
+def sem_fidelidade(msg: dict) -> dict:
+    """Tira de uma mensagem salva as linhas de fidelidade, que só existem na Damselette."""
+    msg = json.loads(json.dumps(msg))
+    limpa = lambda t: "\n".join(l for l in str(t or "").split("\n") if not re.search(r"\{(fidelidade|tickets|mes)\}", l))
+    if (msg.get("embed") or {}).get("descricao"):
+        msg["embed"]["descricao"] = limpa(msg["embed"]["descricao"])
+    for b in (msg.get("container") or {}).get("blocos") or []:
+        if b.get("v"):
+            b["v"] = limpa(b["v"])
+    return msg
+
+
 def _slug(t) -> str:
     sem_acento = unicodedata.normalize("NFKD", str(t)).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "-", sem_acento.lower()).strip("-")
@@ -603,24 +628,35 @@ class _Extras:
             ver = dict(read_messages=True, send_messages=True, attach_files=True)
             equipe = [r for r in (g.get_role(_int(x)) for x in p["cargos"]) if r] or [
                 r for r in (g.get_role(_int(self.g.get(k))) for k in ("ID_CARGO_OWNER", "ID_CARGO_ADM")) if r]
+            marcar = self._cargos_da_escolha(g, p, opcao, valores)
             permissoes = {g.default_role: discord.PermissionOverwrite(read_messages=False),
                           user: discord.PermissionOverwrite(**ver),
                           g.me: discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_channels=True)}
-            permissoes |= {r: discord.PermissionOverwrite(**ver) for r in equipe}
+            permissoes |= {r: discord.PermissionOverwrite(**ver) for r in (*equipe, *marcar)}
             cat = g.get_channel(_int(p["categoria"]) or _int(self.g.get("ID_CATEGORIA_TICKETS")))
             nome, numero = self._nome_do_painel(p, user, opcao)
             canal = await g.create_text_channel(
                 name=nome, category=cat if isinstance(cat, discord.CategoryChannel) else None, overwrites=permissoes,
                 topic=f"Ticket de {user.id} | Painel: {p['id']} | {p['nome']}{' · ' + opcao if opcao else ''}"[:1000])
-            await self._boas_vindas_ticket(canal, p, user, opcao, valores, numero, equipe)
+            await self._boas_vindas_ticket(canal, p, user, opcao, valores, numero, marcar or (equipe if p["mencionar"] else []))
             await it.followup.send(f"✅ Ticket criado em {canal.mention}!", ephemeral=True)
         except (discord.HTTPException, ValueError) as e:
             await it.followup.send(f"❌ Não consegui abrir o ticket: {erro_legivel(e)}", ephemeral=True)
         finally:
             self._abrindo.discard((g.id, user.id, p["id"]))
 
-    async def _boas_vindas_ticket(self, canal, p, user, opcao, valores, numero, equipe):
-        linha = self.form_padrao.get("linha") or "**{pergunta}:** {resposta}"
+    @staticmethod
+    def _cargos_da_escolha(g, p: dict, opcao: str, valores: list[str]) -> list:
+        """Cargos escolhidos no site para a opção que a pessoa marcou. Vazio: vale quem atende o painel."""
+        marcadas = [o for o in p.get("opcoes") or [] if p["tipo"] == "menu" and opcao and o["nome"] == opcao]
+        for q, v in zip(p["perguntas"], valores):
+            if q.get("tipo") == "opcoes" and v:
+                marcadas += [o for o in q.get("opcoes") or [] if o["nome"][:100].strip().lower() == v.lower()]
+        ids = dict.fromkeys(_int(x) for o in marcadas for x in o.get("cargos") or [])
+        return [r for r in map(g.get_role, ids) if r]
+
+    async def _boas_vindas_ticket(self, canal, p, user, opcao, valores, numero, marcar):
+        linha = self.formulario().get("linha") or "**{pergunta}:** {resposta}"
         respostas = "\n".join(preencher(linha, {"n": f"{n:02d}", "pergunta": q["nome"], "resposta": v or "não informado"})
                               for n, (q, v) in enumerate(zip(p["perguntas"], valores), 1))
         ctx = contexto(canal.guild, user) | {"respostas": respostas, "opcao": opcao or p["nome"], "painel": p["nome"],
@@ -631,9 +667,12 @@ class _Extras:
             embed = None
         embed = embed or discord.Embed(description=f"Olá, {user.mention}! Logo alguém da equipe vai te atender.",
                                        color=_cor(self.g.get("COR_CANTINHO")))
-        self.conferir_ticket(embed, {"perguntas": p["perguntas"]}, valores)
+        if respostas and "{respostas}" not in json.dumps(p.get("abertura") or {}) and len(respostas) <= 1024:
+            embed.add_field(name="Respostas", value=respostas, inline=False)  # com o enfeite escolhido em Tickets
+        else:
+            self.conferir_ticket(embed, {"perguntas": p["perguntas"]}, valores)
         controles = self.g.get("ControlesTicketView")
-        texto = user.mention + (" " + " ".join(r.mention for r in equipe) if p["mencionar"] else "")
+        texto = " ".join([user.mention, *(r.mention for r in marcar)])
         m = await canal.send(texto[:2000], embed=embed, allowed_mentions=discord.AllowedMentions(users=True, roles=True),
                              **({"view": controles()} if controles else {}))
         try:
@@ -798,6 +837,81 @@ class _Extras:
     def _boosts_info(self, g) -> list[dict]:
         return [{"id": str(m.id), "nome": m.display_name, "n": self.boosts_de(g, m.id)} for m in g.members if m.premium_since][:100]
 
+    # ---- fixados: mensagens que ficam sempre por último no canal
+    def _fixados(self) -> dict[int, dict]:
+        """{canal: fixado} só dos que estão ligados."""
+        return {_int(f["canal"]): f for f in self._lista_cfg("fixados") if f.get("ativo") and _int(f.get("canal"))}
+
+    def _fix_db(self):
+        c = self._db2()
+        c.execute("CREATE TABLE IF NOT EXISTS fixados (canal INTEGER PRIMARY KEY, msg INTEGER NOT NULL, marca TEXT NOT NULL)")
+        return c
+
+    async def _apagar_fixado(self, g, canal_id: int, msg_id: int):
+        canal = g.get_channel(canal_id)
+        if canal:
+            try:
+                await canal.get_partial_message(msg_id).delete()
+            except discord.NotFound:
+                pass
+
+    async def _descer_fixado(self, canal_id: int):
+        """Manda o fixado de novo embaixo e apaga o de cima. Não faz nada se ele já é a última mensagem."""
+        async with self._fix_trava:
+            g, f = self.guild(), self._fixados().get(canal_id)
+            canal = g.get_channel(canal_id) if g and f else None
+            if not isinstance(canal, discord.TextChannel):
+                return
+            marca = hashlib.sha1(json.dumps(f["msg"], sort_keys=True).encode()).hexdigest()
+            with self._fix_db() as c:
+                velho = c.execute("SELECT msg, marca FROM fixados WHERE canal = ?", (canal_id,)).fetchone()
+            if velho and velho[1] == marca and canal.last_message_id == velho[0]:
+                return
+            aviso = f"fixado:{canal_id}"
+            try:
+                m = await canal.send(**montar(f["msg"], contexto(g)), silent=True, allowed_mentions=discord.AllowedMentions.none())
+                with self._fix_db() as c:
+                    c.execute("INSERT OR REPLACE INTO fixados VALUES (?, ?, ?)", (canal_id, m.id, marca))
+                if velho:  # só apaga depois que o novo saiu, então o canal nunca fica sem ele
+                    await self._apagar_fixado(g, canal_id, velho[0])
+                self.avisos.pop(aviso, None)
+            except (discord.HTTPException, ValueError) as e:
+                self.avisos[aviso] = f"Fixado de #{canal.name}: {erro_legivel(e)}"
+                print(f"[Fixados] #{canal.name}: {erro_legivel(e)}")
+
+    async def _sincronizar_fixados(self):
+        """Salvou no site ou o bot ligou: tira os desligados e põe os ligados embaixo."""
+        g, ligados = self.guild(), self._fixados()
+        if not g:
+            return
+        with self._fix_db() as c:
+            postados = c.execute("SELECT canal, msg FROM fixados").fetchall()
+        for canal_id, msg_id in postados:
+            if canal_id in ligados:
+                continue
+            try:
+                await self._apagar_fixado(g, canal_id, msg_id)
+            except discord.HTTPException as e:
+                print(f"[Fixados] {erro_legivel(e)}")
+                continue
+            self.avisos.pop(f"fixado:{canal_id}", None)
+            with self._fix_db() as c:
+                c.execute("DELETE FROM fixados WHERE canal = ?", (canal_id,))
+        for canal_id in ligados:
+            await self._descer_fixado(canal_id)
+
+    async def _fixado_ao_mensagem(self, msg: discord.Message):
+        """Vale para mensagem de gente e de bot. Espera um pouco, para não mandar de novo a cada linha da conversa."""
+        f = self._fixados().get(msg.channel.id) if self._daqui(msg.guild) else None
+        if not f or msg.channel.id in self._fix_esperando:
+            return
+        self._fix_esperando.add(msg.channel.id)
+        try:
+            await asyncio.sleep(max(3, min(600, _int(f.get("espera")) or 5)))
+        finally:
+            self._fix_esperando.discard(msg.channel.id)
+        await self._descer_fixado(msg.channel.id)
+
     # ---- pedidos do site
     async def _pedido_extra(self, g, a: dict):
         """Devolve o link, ou None se não é um pedido daqui."""
@@ -841,7 +955,7 @@ class _Extras:
         await self.bot.wait_until_ready()
         await asyncio.sleep(20)  # espera a lista de membros carregar
         for nome, fn in (("Parcerias", self.contar_parcerias_antigas), ("Boost", self.sincronizar_boosts),
-                         ("Painéis", self._republicar)):
+                         ("Painéis", self._republicar), ("Fixados", self._sincronizar_fixados)):
             try:
                 await fn()
             except Exception as e:
@@ -863,6 +977,7 @@ class Cantinho(_Extras):
         self._cat, self._originais, self._desc_original, self._listas_orig = None, {}, {}, {}
         self._descricoes_mudaram = False
         self._marcas, self._abrindo, self._fechando = {}, set(), {}
+        self._fix_trava, self._fix_esperando = asyncio.Lock(), set()
         self.padroes_fn = padroes or (lambda guild: {})
         self.guild_padrao = guild_padrao
         self.abrir_ticket, self.abrir_suporte = abrir_ticket, abrir_suporte
@@ -907,6 +1022,7 @@ class Cantinho(_Extras):
         self.bot.tree.interaction_check = checar
         for nome, fn in (
             ("on_interaction", self._ao_clicar), ("on_message", self._ao_mensagem),
+            ("on_message", self._fixado_ao_mensagem),
             ("on_member_join", self._ao_entrar), ("on_member_remove", self._ao_sair),
             ("on_member_update", self._ao_mudar_membro), ("on_user_update", self._ao_mudar_usuario),
             ("on_raw_message_edit", self._ao_editar), ("on_raw_message_delete", self._ao_apagar),
@@ -978,7 +1094,7 @@ class Cantinho(_Extras):
             "bot": {"nome": b.user.name, "av": b.user.display_avatar.url, "id": str(b.user.id)},
             "guilds": [{"id": str(x.id), "nome": x.name} for x in b.guilds][:50],
             "tem_sorteio": self.sorteio, "sorteios": self._lista_sorteios() if self.sorteio else [],
-            "guild": None, "avisos": list(self.avisos.values()),
+            "guild": None, "tem_fixado": True, "avisos": list(self.avisos.values()),
             "nativos": sorted(c.name for c in b.tree.get_commands()),
             "campos": [{k: c.get(k) for k in ("chave", "rotulo", "grupo", "tipo", "ajuda")}
                        | {"valor": self._valor_atual(c)} for c in self.campos],
@@ -1006,8 +1122,10 @@ class Cantinho(_Extras):
             info.setdefault("padroes", {}).update(login=LOGIN_PADRAO, formulario=self.form_padrao)
             if self._cat is None:
                 self._cat = self._catalogo()
-            info |= {"textos": self._cat, "listas": self._listas_info(),
-                     "tabelas": self._tabelas_info(g), "promotores": self.promotores(g)[:100], "boosters": self._boosts_info(g)}
+            tabelas = self._tabelas_info(g)
+            self._giros_das_tabelas(tabelas)
+            info |= {"textos": self._cat, "listas": self._listas_info(), "tabelas": tabelas,
+                     "promotores": self.promotores(g)[:100], "boosters": self._boosts_info(g)}
         return info
 
     # ---- conversa com o site
@@ -1031,7 +1149,7 @@ class Cantinho(_Extras):
                     print("[Cantinho] Conectado ao site.")
                 falhas = 0
                 if "cfg" in r:
-                    antes = self.secao("boostcargos")
+                    antes, antes_fix = self.secao("boostcargos"), self._lista_cfg("fixados")
                     self.cfg, self.versao = r["cfg"], r["versao"]
                     ARQ_CACHE.write_text(json.dumps({"cfg": self.cfg, "versao": self.versao}, ensure_ascii=False),
                                          "utf-8")
@@ -1041,6 +1159,8 @@ class Cantinho(_Extras):
                         await self.bot.tree.sync()
                     await self._atualizar_comandos()
                     await self._republicar()
+                    if self._lista_cfg("fixados") != antes_fix:
+                        await self._sincronizar_fixados()
                     if self.secao("boostcargos") != antes:
                         await self.sincronizar_boosts()
                 for a in r.get("acoes") or []:
@@ -1074,7 +1194,9 @@ class Cantinho(_Extras):
             ctx = contexto(g, quem)
             if a.get("tipo") == "testar":  # valores de exemplo para as mensagens de comando
                 ctx = {"pedido": "10 giros", "cliente": quem.mention, "feito_por": quem.mention,
-                       "tickets": "1", "fidelidade": "⏳ `1/3` tickets este mês", "mes": time.strftime("%Y-%m")} | ctx
+                       "tickets": "1", "fidelidade": "⏳ `1/3` tickets este mês", "mes": time.strftime("%Y-%m"),
+                       "farm": quem.mention, "tempo": "26 horas", "ticket": "**#0007**",
+                       "horas": str(self.secao("alertas").get("horas") or 24)} | ctx
             m = await canal.send(**montar(a["msg"], ctx),
                                  allowed_mentions=mencoes(a["msg"], everyone=a.get("tipo") == "enviar"))
             return {"id": a["id"], "ok": True, "link": m.jump_url}
@@ -1178,6 +1300,30 @@ class Cantinho(_Extras):
                 self.g[l["var"]] = tuple(int(x) for x in v) if v else orig
             else:
                 self.g[l["var"]] = v if v else orig
+
+    def _giros_das_tabelas(self, tabelas: list[dict]):
+        """O /giros calcula com os valores escritos na categoria Giros das tabelas."""
+        pacotes = self.g.get("PACOTES_GIROS")
+        if not pacotes:
+            return
+        salvas = {t["id"]: t for t in self._lista_cfg("tabelas")}
+        um_so = lambda texto: next(iter(m), "") if len(m := {x for x in pacotes if x in _slug(texto)}) == 1 else ""
+        vistos = set()
+        for t in [salvas.get(x["id"], x) for x in tabelas if x["id"] in salvas or x.get("direto")]:
+            for i in t["itens"]:
+                if "giro" not in _slug(i["rotulo"]) and i["id"] != "giros":
+                    continue
+                corpo = json.dumps(i.get("msg") or {}, ensure_ascii=False)
+                metodo = t["id"] if t["id"] in pacotes else (um_so(i["rotulo"]) or um_so(
+                    json.dumps(t.get("inicio") or {}, ensure_ascii=False)) or um_so(corpo))
+                grupos = ler_giros(corpo)
+                if metodo in vistos or metodo not in pacotes or not grupos:
+                    continue
+                vistos.add(metodo)
+                for faixa, valores in zip(("abaixo", "acima"), grupos if len(grupos) == 2 else grupos * 2):
+                    if faixa in pacotes[metodo]:
+                        pacotes[metodo][faixa].clear()
+                        pacotes[metodo][faixa].update(valores)
 
     def _listas_info(self) -> list[dict]:
         saida = []
