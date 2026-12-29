@@ -304,6 +304,20 @@ LOGIN_PADRAO = {
         {"pergunta": "Observações", "dica": "Ex.: não mexa na build, não gaste resinas...", "longa": True, "obrigatoria": False, "copiar": False},
     ],
 }
+# Formulário do /exploracao. Começa desligado: a dona liga e muda as perguntas no site, em Cantinho > Exploração.
+EXPLORACAO_PADRAO = {
+    "ativo": False,
+    "titulo": "Ficha de Exploração",
+    "perguntas": [
+        {"pergunta": "Quais regiões?", "dica": "Ex.: Natlan e Fontaine", "longa": False, "obrigatoria": True, "copiar": False},
+        {"pergunta": "Até quanto por cento?", "dica": "", "longa": False, "obrigatoria": True, "copiar": False, "tipo": "opcoes",
+         "opcoes": [{"nome": "80%", "descricao": ""}, {"nome": "100%", "descricao": ""}]},
+        {"pergunta": "Tem a bússola do tesouro?", "dica": "", "longa": False, "obrigatoria": True, "copiar": False, "tipo": "opcoes",
+         "opcoes": [{"nome": "Sim", "descricao": ""}, {"nome": "Não", "descricao": ""}]},
+    ],
+}
+
+
 def embed_ficha(respostas: list[tuple[str, str, bool]], cor) -> discord.Embed:
     """A ficha numa embed só. respostas = (pergunta, resposta, vai no quadradinho).
 
@@ -366,8 +380,8 @@ class _Escolha:
 
     @property
     def value(self) -> str:
-        v = getattr(self.item, "value", None) or (getattr(self.item, "values", None) or [""])[0]
-        return str(v or "")
+        v = getattr(self.item, "value", None)
+        return str(v or ", ".join(getattr(self.item, "values", None) or []))
 
 
 def campos_formulario(modal: ui.Modal, perguntas: list[dict], curto: int, longo: int) -> list:
@@ -379,10 +393,12 @@ def campos_formulario(modal: ui.Modal, perguntas: list[dict], curto: int, longo:
         obrig = bool(p.get("obrigatoria"))
         if tem and p.get("tipo") == "opcoes" and ops:
             ops = [{"label": o["nome"][:100], "value": o["nome"][:100], "description": (o.get("descricao") or "")[:100] or None} for o in ops[:25]]
-            if hasattr(ui, "RadioGroup") and 2 <= len(ops) <= 10:  # discord.py 2.7+
+            varias = bool(p.get("varias"))
+            if not varias and hasattr(ui, "RadioGroup") and 2 <= len(ops) <= 10:  # discord.py 2.7+
                 item = ui.RadioGroup(required=obrig, options=[discord.RadioGroupOption(**o) for o in ops])
             else:
-                item = ui.Select(required=obrig, min_values=1 if obrig else 0, max_values=1, placeholder="Escolha uma opção",
+                item = ui.Select(required=obrig, min_values=1 if obrig else 0, max_values=len(ops) if varias else 1,
+                                 placeholder="Pode escolher mais de uma" if varias else "Escolha uma opção",
                                  options=[discord.SelectOption(**o) for o in ops])
             modal.add_item(rotulo(text=texto, description=dica, component=item))
             campos.append(_Escolha(item))
@@ -651,7 +667,9 @@ class _Extras:
         marcadas = [o for o in p.get("opcoes") or [] if p["tipo"] == "menu" and opcao and o["nome"] == opcao]
         for q, v in zip(p["perguntas"], valores):
             if q.get("tipo") == "opcoes" and v:
-                marcadas += [o for o in q.get("opcoes") or [] if o["nome"][:100].strip().lower() == v.lower()]
+                dentro = f", {v.lower()}, "
+                marcadas += [o for o in q.get("opcoes") or [] if (nome := o["nome"][:100].strip().lower()) == v.lower()
+                             or (q.get("varias") and f", {nome}, " in dentro)]
         ids = dict.fromkeys(_int(x) for o in marcadas for x in o.get("cargos") or [])
         return [r for r in map(g.get_role, ids) if r]
 
@@ -680,7 +698,7 @@ class _Extras:
         except discord.HTTPException:
             pass
         for nome, args in (("registrar_abertura_ticket_mensal", (user, canal)),
-                           ("excluir_cupom_terca_ativo", ("ticket aberto por cliente",))):
+                           ("excluir_cupom_terca_ativo", ("ticket aberto por cliente", user.id))):
             fn = self.g.get(nome)
             if fn:
                 try:
@@ -1119,7 +1137,7 @@ class Cantinho(_Extras):
                 print(f"[Cantinho] Modelos do bot: {e}")
             info["comandos_bot"] = [{"nome": n, "descricao": c.description} for n, c in sorted(
                 (self._nativos or {}).items())]
-            info.setdefault("padroes", {}).update(login=LOGIN_PADRAO, formulario=self.form_padrao)
+            info.setdefault("padroes", {}).update(login=LOGIN_PADRAO, exploracao=EXPLORACAO_PADRAO, formulario=self.form_padrao)
             if self._cat is None:
                 self._cat = self._catalogo()
             tabelas = self._tabelas_info(g)
@@ -1224,6 +1242,12 @@ class Cantinho(_Extras):
     def ficha_login(self) -> dict:
         salvo = self.secao("login")
         return salvo if salvo.get("perguntas") else LOGIN_PADRAO
+
+    def campos_login(self, modal) -> tuple[list[dict], list]:
+        """Põe as perguntas da ficha de login no formulário: de escrever ou de escolher."""
+        perguntas = self.ficha_login()["perguntas"][:5]
+        numeradas = [p | {"pergunta": f"{n:02d} • {p['pergunta']}"[:45]} for n, p in enumerate(perguntas, 1)]
+        return perguntas, campos_formulario(modal, numeradas, 200, 600)
 
     # ---- textos do bot
     def _aplicar_textos(self):
@@ -1333,7 +1357,7 @@ class Cantinho(_Extras):
                 o = [[a, b] for a, b in o.items()]
             elif isinstance(o, (list, tuple)):
                 o = [list(x) if isinstance(x, tuple) else x for x in o]
-            saida.append({k: l[k] for k in ("chave", "rotulo", "tipo")} | {"v": o})
+            saida.append({k: l[k] for k in ("chave", "rotulo", "tipo", "min") if k in l} | {"v": o})
         return saida
 
     # ---- formulário e canal do ticket
@@ -1858,14 +1882,26 @@ class Cantinho(_Extras):
     def _lista_sorteios(self):
         with _db() as c:
             ids = [x[0] for x in c.execute("SELECT id FROM sorteios ORDER BY rowid DESC LIMIT 20")]
-        return [{k: s.get(k) for k in ("id", "premio", "canal", "termina", "status", "n", "vencedores", "link")}
+        return [{k: s.get(k) for k in ("id", "premio", "canal", "termina", "status", "n", "vencedores", "link", "extras", "somar")}
                 for s in map(self._ler_sorteio, ids)]
 
     def _ctx_sorteio(self, g, s):
         c = contexto(g, g.get_member(_int(s.get("por"))) or g.me)
         return c | {"premio": s["premio"], "vencedores": str(s["vencedores"]), "termina": f"<t:{s['termina']}:R>",
-                    "data": f"<t:{s['termina']}:f>", "participantes": str(s["n"]), "host": c["user"],
+                    "data": f"<t:{s['termina']}:f>", "extras": self._txt_extras(s), "participantes": str(s["n"]), "host": c["user"],
                     "ganhadores": ", ".join(f"<@{u}>" for u in s["ganhadores"]) or "ninguém"}
+
+    @staticmethod
+    def _txt_extras(s) -> str:
+        """O que aparece no lugar de {extras}: um cargo por linha."""
+        return "\n".join(f"<@&{x['cargo']}> +{x['n']} {'entrada' if x['n'] == 1 else 'entradas'}" for x in s.get("extras") or [])
+
+    @staticmethod
+    def _entradas(s, m) -> int:
+        """Quantas vezes a pessoa conta no sorteio: 1 + as extras dos cargos que ela tem na hora."""
+        ids = {str(r.id) for r in m.roles}
+        tem = [_int(x["n"]) for x in s.get("extras") or [] if str(x["cargo"]) in ids]
+        return 1 + (sum(tem) if s.get("somar", True) else max(tem, default=0))
 
     def _render_sorteio(self, g, s) -> dict:
         kw = montar(s["msg"], self._ctx_sorteio(g, s))
@@ -1898,7 +1934,13 @@ class Cantinho(_Extras):
         s = self._ler_sorteio(a.get("sid"))
         if not s:
             raise ValueError("Sorteio não encontrado.")
-        if a["tipo"] == "sorteio_encerrar" and s["status"] == "ativo":
+        if a["tipo"] == "sorteio_extras" and s["status"] == "ativo":
+            with _db() as c:
+                dados = json.loads(c.execute("SELECT dados FROM sorteios WHERE id = ?", (s["id"],)).fetchone()[0])
+                dados |= {"extras": a.get("extras") or [], "somar": bool(a.get("somar"))}
+                c.execute("UPDATE sorteios SET dados = ? WHERE id = ?", (json.dumps(dados, ensure_ascii=False), s["id"]))
+            await self._editar_sorteio(g, s["id"])
+        elif a["tipo"] == "sorteio_encerrar" and s["status"] == "ativo":
             await self._encerrar(g, s)
         elif a["tipo"] == "sorteio_cancelar" and s["status"] == "ativo":
             self._marcar(s["id"], "cancelado", [])
@@ -1962,6 +2004,9 @@ class Cantinho(_Extras):
             with _db() as c:
                 c.execute("INSERT OR IGNORE INTO sorteio_gente VALUES (?, ?)", (sid, it.user.id))
             texto = "🎉 Você entrou no sorteio! Boa sorte!"
+            total = self._entradas(s, it.user)
+            if total > 1:
+                texto += f"\n✨ Pelos seus cargos, você tem **{total} entradas**."
         self._sujos.add(sid)
         await it.response.send_message(texto, ephemeral=True)
 
@@ -1969,8 +2014,14 @@ class Cantinho(_Extras):
         with _db() as c:
             ids = [x[0] for x in c.execute("SELECT uid FROM sorteio_gente WHERE sid = ?", (s["id"],))]
         # quem saiu do servidor ou perdeu o requisito não entra no sorteio
-        valem = [u for u in ids if u not in fora and (m := g.get_member(u)) and not self._falta(s, m)]
-        return random.SystemRandom().sample(valem, min(n, len(valem)))
+        # cada um pesa pelas entradas que tem agora, e ninguém ganha duas vezes
+        valem = {u: self._entradas(s, m) for u in ids if u not in fora and (m := g.get_member(u)) and not self._falta(s, m)}
+        ganhou, sorte = [], random.SystemRandom()
+        while valem and len(ganhou) < n:
+            u = sorte.choices(list(valem), weights=list(valem.values()))[0]
+            ganhou.append(u)
+            del valem[u]
+        return ganhou
 
     async def _editar_sorteio(self, g, sid):
         s = self._ler_sorteio(sid)
