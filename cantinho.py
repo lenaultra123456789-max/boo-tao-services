@@ -307,6 +307,7 @@ LOGIN_PADRAO = {
 # Formulário do /exploracao. Começa desligado: a dona liga e muda as perguntas no site, em Cantinho > Exploração.
 EXPLORACAO_PADRAO = {
     "ativo": False,
+    "imagens": True,  # botão de enviar imagens
     "titulo": "Ficha de Exploração",
     "perguntas": [
         {"pergunta": "Quais regiões?", "dica": "Ex.: Natlan e Fontaine", "longa": False, "obrigatoria": True, "copiar": False},

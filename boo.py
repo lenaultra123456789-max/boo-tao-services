@@ -4986,6 +4986,7 @@ CAMPOS_CANTINHO = [
     dict(chave='cargo_farm', rotulo='Cargo Farm', grupo='Pedidos e farms', tipo='cargo', vars=['ID_CARGO_FARM', 'IDS_CARGOS_FARMS']),
     dict(chave='emoji_assumir', rotulo='Emoji de assumir pedido', grupo='Pedidos e farms', tipo='emoji', vars=['EMOJI_REACAO_PEDIDO', 'ID_EMOJI_REACAO_PEDIDO']),
     dict(chave='forum_farms', rotulo='Fórum dos tópicos de farm', grupo='Pedidos e farms', tipo='forum', vars=['ID_FORUM_PEDIDOS_FINALIZADOS'], ajuda='Cada farm ganha um tópico aqui, com o Pix e os pagamentos'),
+    dict(chave='nome_topico', rotulo='Nome do tópico do farm', grupo='Pedidos e farms', tipo='texto', vars=['NOME_TOPICO_FARM'], ajuda='{nome} é o nome que o farm preencher. Ex.: 🦋 farm {nome}. Use emoji do teclado: emoji do servidor não aparece em nome de tópico. Vale para os tópicos novos'),
     dict(chave='canal_feedback', rotulo='Canal de feedback', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_FEEDBACK'], ajuda='O /feedback manda o cliente para cá'),
     dict(chave='canal_entregas', rotulo='Canal de entregas', grupo='Feedback e entregas', tipo='canal', vars=['ID_CANAL_ENTREGAS']),
     dict(chave='cargo_owner', rotulo='Cargo da dona', grupo='Equipe e clientes', tipo='cargo', vars=['ID_CARGO_OWNER']),
@@ -5292,7 +5293,7 @@ def _deco_loja(titulo: str, subtitulo: str, frase: str, linhas: list[str]) -> st
 
 REPASSE_TROCAS = (("`P` `E` `D` `I` `D` `O`", "`R` `E` `P` `A` `S` `S` `E`"), ("Um novo pedido acaba de chegar!", "Um pedido foi repassado e precisa de outro farm!"))
 
-NOME_TOPICO_FARM = "꣑𓍢⠀﹑⠀Boo Tao﹒Farm﹕{apelido}⠀﹒⠀👻१"
+NOME_TOPICO_FARM = "꣑𓍢⠀﹑⠀Boo Tao﹒Farm﹕{nome}⠀﹒⠀👻१"  # muda no site
 
 # o mesmo desenho do pedido, com o título de repasse
 TXT_REPASSE = _texto_pedido(*("{%s}" % k for k in ("jogo", "servico", "valor", "prazo", "exploracao", "restricoes")))

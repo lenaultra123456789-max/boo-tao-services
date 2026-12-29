@@ -6,6 +6,7 @@ e do tópico do farm (pedido finalizado, Pix e pagamento). Na Damselette isso j�
 Você não precisa editar este arquivo. Os textos mudam no site, em Cantinho > Textos.
 """
 import asyncio
+import io
 import json
 import math
 import re
@@ -126,6 +127,19 @@ class ModalExploracao(ui.Modal):
             print(f"[Exploração] não consegui fixar a ficha: {str(e)[:150]}")
 
 
+class ModalImagens(ui.Modal):
+    """O cliente escolhe até 10 imagens de uma vez, no /exploracao."""
+
+    def __init__(self, loja):
+        super().__init__(title=loja.tx("loja.imagens:janela:1")[:45], timeout=1800)
+        self.loja = loja
+        self.arquivos = ui.FileUpload(min_values=1, max_values=10)
+        self.add_item(ui.Label(text=loja.tx("loja.imagens:campo:1")[:45], description=loja.tx("loja.imagens:dica:1")[:100], component=self.arquivos))
+
+    async def on_submit(self, it: discord.Interaction):
+        await self.loja.receber_imagens(it, list(self.arquivos.values))
+
+
 class ModalPixFarm(ui.Modal):
     """Cadastro do Pix do farm, nos bots que ainda não tinham."""
 
@@ -155,6 +169,7 @@ class Loja:
                  completo: bool = False, avalia: bool = False, cadastro: bool = False, cupom: bool = False, site: bool = False):
         self.bot, self.g, self.nome, self.cor, self.deco, self.linha = bot, g, nome, cor, deco, linha
         self.completo, self.avalia, self.cadastro, self.cupom, self.site = completo, avalia, cadastro, cupom, site
+        self.topico_padrao = g["NOME_TOPICO_FARM"]
         self.trava = asyncio.Lock()
         self.modelos: dict[str, tuple] = {}  # chave -> (grupo, embed, texto, variáveis)
         self._textos_base(texto_repasse)
@@ -237,6 +252,14 @@ class Loja:
         t("loja.ficha:botao:1", c, "⚘१﹒⠀Preencher﹑ 𖹭")
         t("loja.ficha:resposta:1", c, "Este formulário está desligado.")
         t("loja.ficha:cor:1", c, self.cor, (), 0)
+        c = "Imagens do /exploracao"
+        emb("imagens", c, d("EXPLORAÇÃO", "IMAGENS", "a equipe já vai conferir", ["enviadas por: {cliente}", "quantidade: `{n}`"]), ["cliente", "n"])
+        t("loja.imagens:botao:1", c, "Enviar imagens")
+        t("loja.imagens:janela:1", c, "Enviar imagens")
+        t("loja.imagens:campo:1", c, "Suas imagens")
+        t("loja.imagens:dica:1", c, "Até 10 de uma vez. Se tiver mais, é só apertar o botão de novo.")
+        t("loja.imagens:resposta:1", c, "Mande as imagens aqui mesmo, no chat do ticket ✿")
+        t("loja.imagens:resposta:2", c, "Não consegui receber estes arquivos: {nomes}. Mande só imagens, de até 10 MB cada.", ["nomes"])
 
         if not self.completo:
             return
@@ -336,6 +359,7 @@ class Loja:
                     pago INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS pedidos_farm (msg_id INTEGER PRIMARY KEY, canal_id INTEGER NOT NULL, servico TEXT, valor TEXT, prazo TEXT,
                     farm_id INTEGER, assumido_em REAL);
+                CREATE TABLE IF NOT EXISTS imagens_farm (canal_id INTEGER PRIMARY KEY, nome TEXT NOT NULL, dados BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS pedidos_geral (msg_id INTEGER PRIMARY KEY, dados TEXT NOT NULL);
                 UPDATE carrinhos SET status = 'aberto' WHERE status = 'gerando';
             """)
@@ -462,6 +486,10 @@ class Loja:
                 if not ficha:
                     return await self.aviso(it, self.tx("loja.ficha:resposta:1"))
                 await it.response.send_modal(ModalExploracao(self, ficha))
+            elif partes[1] == "imagens":
+                if not hasattr(ui, "FileUpload"):  # discord.py antigo na hospedagem
+                    return await self.aviso(it, self.tx("loja.imagens:resposta:1"))
+                await it.response.send_modal(ModalImagens(self))
             elif partes[1] == "cadastro" and self.cadastro:
                 if not (self.equipe(it) or self.g["usuario_eh_farm"](it)):
                     return await self.aviso(it, self.tx("loja.cadastro:resposta:5"))
@@ -477,8 +505,75 @@ class Loja:
         return s if s.get("ativo") and s.get("perguntas") else None
 
     def botao_exploracao(self) -> dict:
-        """Argumentos a mais do /exploracao: o botão, quando o formulário está ligado no site."""
-        return {"view": self._botoes([("loja:exploracao", self.tx("loja.ficha:botao:1"), "", "primary")])} if self.ficha_exploracao() else {}
+        """Argumentos a mais do /exploracao: os botões ligados no site, em Cantinho > Exploração."""
+        botoes = []
+        if self.g["CANTINHO"].secao("exploracao").get("imagens", True):
+            botoes.append(("loja:imagens", self.tx("loja.imagens:botao:1"), "📷", "secondary"))
+        if self.ficha_exploracao():
+            botoes.insert(0, ("loja:exploracao", self.tx("loja.ficha:botao:1"), "", "primary"))
+        return {"view": self._botoes(botoes)} if botoes else {}
+
+    @staticmethod
+    def _eh_imagem(a) -> bool:
+        return (a.content_type or "").startswith("image/") or bool(re.search(r"\.(png|jpe?g|webp|gif)$", a.filename or "", re.I))
+
+    async def receber_imagens(self, it: discord.Interaction, arquivos: list):
+        """Junta as imagens do cliente numa mensagem só (ou em mais, se forem pesadas demais para uma)."""
+        await it.response.defer(ephemeral=True, thinking=True)
+        limite = min(it.guild.filesize_limit, 25_000_000) if it.guild else 10_000_000
+        lotes, fora, peso = [[]], [], 0
+        for a in arquivos[:10]:
+            if not self._eh_imagem(a) or a.size > limite:
+                fora.append(a.filename)
+                continue
+            try:
+                dados = await a.read()
+            except discord.HTTPException:
+                fora.append(a.filename)
+                continue
+            if lotes[-1] and peso + len(dados) > 20_000_000:
+                lotes.append([])
+                peso = 0
+            ext = re.search(r"\.(png|jpe?g|webp|gif)$", a.filename or "", re.I)
+            lotes[-1].append((f"imagem{sum(map(len, lotes)) + 1}{ext[0].lower() if ext else '.png'}", dados, a.filename))
+            peso += len(dados)
+        total = sum(map(len, lotes))
+        for n, lote in enumerate(l for l in lotes if l):
+            e = self.embed("imagens", cliente=it.user.mention, n=str(total))
+            galeria = ui.MediaGallery(*[discord.MediaGalleryItem(f"attachment://{nome}") for nome, _, _ in lote])
+            v = ui.LayoutView(timeout=None)
+            v.add_item(ui.Container(*([] if n else [ui.TextDisplay(e.description[:3800])]), galeria, accent_colour=e.colour))
+            try:
+                await it.channel.send(view=v, files=[discord.File(io.BytesIO(d), filename=nome) for nome, d, _ in lote], allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException as erro:
+                print(f"[Exploração] imagens: {str(erro)[:200]}")
+                fora += [original for _, _, original in lote]
+        if fora:
+            return await self.aviso(it, self.tx("loja.imagens:resposta:2", nomes=", ".join(f"`{limpo(x, 60)}`" for x in fora)))
+        await it.delete_original_response()
+
+    # ---- a última imagem do ticket, que vai junto com o pedido finalizado
+    async def guardar_imagem(self, canal: discord.TextChannel):
+        """Guarda a última imagem que alguém mandou antes do /feedback. O link do Discord morre quando o ticket fecha, então vai a imagem mesmo."""
+        try:
+            async for m in canal.history(limit=500):
+                imagens = [a for a in m.attachments if self._eh_imagem(a) and a.size <= canal.guild.filesize_limit] if not m.author.bot else []
+                if imagens:
+                    a = imagens[-1]
+                    await self.gravar("INSERT OR REPLACE INTO imagens_farm VALUES (?, ?, ?)", (canal.id, a.filename, await a.read()))
+                    return
+        except discord.HTTPException as e:
+            print(f"[Finalizado] imagem de {canal.id}: {str(e)[:200]}")
+
+    async def mandar_imagem(self, canal_id: int, topico: discord.Thread):
+        r = await self.ler("SELECT nome, dados FROM imagens_farm WHERE canal_id = ?", (canal_id,))
+        if not r:
+            return
+        try:
+            await topico.send(file=discord.File(io.BytesIO(r[0][1]), filename=r[0][0]))
+            await self.gravar("DELETE FROM imagens_farm WHERE canal_id = ?", (canal_id,))
+        except discord.HTTPException as e:
+            print(f"[Finalizado] imagem de {canal_id}: {str(e)[:200]}")
 
     # ==========================================================================
     # Carrinho
@@ -969,6 +1064,15 @@ class Loja:
         e.add_field(name=self.tx("loja.pagamento:campo_nome:2")[:256], value=discord.utils.escape_markdown(titular or "não informado")[:1024], inline=False)
         return e
 
+    def nome_topico(self, apelido: str) -> str:
+        """O nome do tópico escolhido no site. {nome} é o apelido que o farm preencheu."""
+        modelo = re.sub(r"<a?:\w+:\d+>", "", str(self.g["NOME_TOPICO_FARM"] or "")).strip() or self.topico_padrao  # emoji do servidor não aparece em nome de tópico
+        if not re.search(r"\{(nome|apelido)\}", modelo):
+            modelo += " {nome}"
+        # se passar de 100 letras, que é o limite do Discord, quem encurta é o apelido
+        sobra = 100 - len(preencher(modelo, {"nome": "", "apelido": ""}))
+        return preencher(modelo, {k: apelido[:max(1, sobra)] for k in ("nome", "apelido")})[:100]
+
     async def cadastrar_farm(self, it: discord.Interaction, apelido: str, titular: str, pix: str):
         forum = it.guild.get_channel(int(self.g.get("ID_FORUM_PEDIDOS_FINALIZADOS") or 0))
         if not isinstance(forum, discord.ForumChannel):
@@ -982,7 +1086,7 @@ class Loja:
                 except discord.HTTPException:
                     await topico.send(embed=e)
             else:
-                topico, _ = await forum.create_thread(name=preencher(self.g["NOME_TOPICO_FARM"], {"apelido": apelido})[:100], content=it.user.mention, embed=e,
+                topico, _ = await forum.create_thread(name=self.nome_topico(apelido), content=it.user.mention, embed=e,
                                                       allowed_mentions=discord.AllowedMentions(users=[it.user], roles=False, everyone=False), reason="Cadastro do farm")
         except discord.HTTPException as erro:
             return await self.aviso(it, self.tx("loja.cadastro:resposta:3", erro=str(erro)[:200]))
@@ -1011,6 +1115,7 @@ class Loja:
         texto, atraso, tempo, final = await self._valor_com_atraso(canal.id, valor, prazo, assumido)
         await self.gravar("INSERT OR IGNORE INTO finalizados_farm (canal_id, farm_id, ticket, valor, atraso, servico, tempo, valor_final, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                           (canal.id, pessoa.id, canal.mention, texto, atraso, servico or "não informado", tempo, final, time.time()))
+        await self.guardar_imagem(canal)
         if not await self.ler("SELECT 1 FROM farm_topicos WHERE farm_id = ?", (pessoa.id,)):
             v = self._botoes([("loja:cadastro", self.tx("loja.cadastro:botao:1"), "", "primary")]) if self.cadastro else None
             return self.tx("loja.topico:resposta:3", farm=pessoa.mention), {"view": v} if v else {}
@@ -1068,6 +1173,7 @@ class Loja:
             await msg.add_reaction(EMOJI_PAGO)
         except discord.HTTPException:
             pass
+        await self.mandar_imagem(canal_id, topico)
         return True
 
     async def atualizar_finalizado(self, canal_id: int):
