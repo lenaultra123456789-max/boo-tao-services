@@ -6,11 +6,14 @@ e do tópico do farm (pedido finalizado, Pix e pagamento). Na Damselette isso j�
 Você não precisa editar este arquivo. Os textos mudam no site, em Cantinho > Textos.
 """
 import asyncio
+import hashlib
 import io
 import json
 import math
 import re
+import sys
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -22,7 +25,7 @@ from cantinho import TX, TXC, campos_formulario, embed_ficha
 
 FUSO = timezone(timedelta(hours=-3))
 EMOJI_PAGO = "✅"
-MAX_ITENS = 15
+MAX_ITENS = 20
 
 
 def preencher(modelo: str, v: dict) -> str:
@@ -84,7 +87,100 @@ def ler_pix_do_post(texto: str) -> tuple[str | None, str | None]:
     return (m[1].strip(), m[2].strip()) if m else (None, None)
 
 
+# ------------------------------------------------------------------ itens das tabelas
+def _marca(x) -> str:
+    return hashlib.sha1(str(x).encode()).hexdigest()[:8]
+
+
+def _simples(t) -> str:
+    return unicodedata.normalize("NFKD", str(t)).encode("ascii", "ignore").decode().lower()
+
+
+def sem_enfeite(t) -> str:
+    """'१⠀﹒⠀Giros⠀﹒⠀⨳' -> 'Giros'. Tira emojis, marcação e os símbolos da decoração."""
+    t = re.sub(r"<a?:\w+:\d+>|<[@#][!&]?\d+>|https?://\S+", " ", str(t or ""))
+    t = re.sub(r"[*_`~|]", "", t)
+    t = re.sub(r"[^0-9A-Za-zÀ-ÖØ-öø-ÿ&%+.,:;/()'$–—-]", " ", t)
+    return " ".join(t.split()).strip(" .,:;-–—/&+")
+
+
+def ler_itens(texto: str) -> list[dict]:
+    """Lê 'Mondstadt: R$ 25,00' de cada linha da tabela, com o título da parte em que a linha está."""
+    itens, titulo = [], ""
+    for linha in str(texto or "").replace("\\n", "\n").split("\n"):
+        if re.match(r"[\s*_>]*-#", linha):  # letra miúda é aviso, não item
+            continue
+        linha = re.sub(r"~~.*?~~", " ", linha)  # preço antigo riscado
+        achados = list(re.finditer(r"R\$\s*(\d[\d.,]*)|(\d[\d.,]*)\s*reais", linha, re.I))
+        if not achados:
+            nome = sem_enfeite(linha)
+            if len(re.findall(r"[A-Za-zÀ-ÿ]", nome)) > 1 and not nome.startswith("("):
+                titulo = nome
+            continue
+        ini = 0
+        for k, m in enumerate(achados):
+            valor, nome = valor_numero((m[1] or m[2]).rstrip(".,")), sem_enfeite(linha[ini:m.start()])
+            fim = achados[k + 1].start() if k + 1 < len(achados) else len(linha)
+            nota = sem_enfeite(linha[m.end():]) if fim == len(linha) else ""
+            ini = m.end()
+            if not nome and nota:  # tabela escrita ao contrário: 'R$ 25,00 - Mondstadt'
+                nome, nota = nota, ""
+            if nome and valor and 0.01 <= valor <= 100000:
+                itens.append({"nome": nome[:80], "valor": round(valor, 2), "nota": nota[:60], "parte": titulo})
+    return itens
+
+
+def _pacotes(itens: list[dict], parte: str) -> dict[int, float]:
+    """{10: 14.0, 20: 24.0...}: os pacotes 'N giros' daquela parte da tabela."""
+    achados = ((re.fullmatch(r"(\d{1,4}) giros?", i["nome"], re.I), i) for i in itens if i["parte"] == parte)
+    return {int(m[1]): i["valor"] for m, i in achados if m and int(m[1])}
+
+
+def valor_dos_giros(q: int, pacotes: dict[int, float]) -> float:
+    """Quantidade que não está na tabela: proporcional entre os dois pacotes vizinhos."""
+    f = sorted(pacotes)
+    if q in pacotes:
+        return round(pacotes[q], 2)
+    if q < f[0] or q > f[-1]:
+        p = f[0] if q < f[0] else f[-1]
+        return round(q * pacotes[p] / p, 2)
+    a, b = next((a, b) for a, b in zip(f, f[1:]) if a < q < b)
+    return round(pacotes[a] + (q - a) * (pacotes[b] - pacotes[a]) / (b - a), 2)
+
+
+def _texto_da_msg(m) -> str:
+    """Todo o texto de uma mensagem montada no site."""
+    m = m or {}
+    e, c = m.get("embed") or {}, m.get("container") or {}
+    partes = [m.get("conteudo"), e.get("titulo"), e.get("descricao")] if m.get("modo") != "container" else [b.get("v") for b in c.get("blocos") or []]
+    for f in (e.get("campos") or []) if m.get("modo") != "container" else []:
+        f = f if isinstance(f, dict) else {}
+        partes += [f.get("nome"), f.get("valor")]
+    return "\n".join(str(p) for p in partes if p)
+
+
 # ------------------------------------------------------------------ formulários
+class ModalQuantidade(ui.Modal):
+    """Para o que é cobrado por unidade ('por ato', 'cada') e para outra quantidade de giros."""
+
+    def __init__(self, loja, cid: int, tab: str, cat: str, escolhidos: list[dict]):
+        super().__init__(title=loja.tx("loja.escolha:janela:1")[:45], timeout=900)
+        self.loja, self.onde, self.escolhidos, self.campos = loja, (cid, tab, cat), escolhidos, {}
+        for n, i in enumerate(escolhidos):
+            if i.get("unidade") or i.get("giros"):
+                self.campos[n] = ui.TextInput(label=i["pedido"][:45], default=None if i.get("giros") else "1", placeholder="Quantidade", max_length=4)
+                self.add_item(self.campos[n])
+
+    async def on_submit(self, it: discord.Interaction):
+        itens = []
+        for n, i in enumerate(self.escolhidos):
+            q = self.campos[n].value.strip() if n in self.campos else "1"
+            if not re.fullmatch(r"[1-9]\d{0,3}", q):
+                return await self.loja.mostrar_escolha(it, *self.onde, aviso=self.loja.tx("loja.escolha:resposta:3"))
+            itens.append(self.loja.item_da_tabela(i, int(q)))
+        await self.loja.por_da_tabela(it, *self.onde, itens)
+
+
 class ModalItem(ui.Modal):
     def __init__(self, loja, cid: int):
         super().__init__(title=loja.tx("loja.item:janela:1")[:45], timeout=900)
@@ -217,6 +313,17 @@ class Loja:
             t("loja.cupom:resposta:6", c, "Cupom de {pct}% colocado ✿", ["pct"])
             t("loja.cupom:resposta:7", c, "O cupom não vale mais, então tirei ele do carrinho. Confira o total e confirme de novo. {motivo}", ["motivo"])
             t("loja.cupom:resposta:8", c, "O cupom ainda está esperando a equipe aprovar. Se preferir pagar sem ele, toque em Tirar cupom.")
+        emb("escolha", c, d("TABELA", "ITENS", "{status}", ["escolha a tabela, a categoria e o que o cliente pediu"]), ["status"])
+        t("loja.escolha:resposta:1", c, "os valores são os da sua tabela")
+        t("loja.escolha:resposta:2", c, "adicionado: {itens}", ["itens"])
+        t("loja.escolha:resposta:3", c, "quantidade inválida, use só números")
+        t("loja.escolha:resposta:4", c, "a tabela mudou agora há pouco, escolha de novo")
+        t("loja.escolha:campo:1", c, "Tabela: script, manual…")
+        t("loja.escolha:campo:2", c, "Categoria")
+        t("loja.escolha:campo:3", c, "O que o cliente pediu? (até 5)")
+        t("loja.escolha:campo:4", c, "Outra quantidade de giros")
+        t("loja.escolha:janela:1", c, "Quantidade")
+        t("loja.escolha:botao:mao", c, "Escrever à mão")
         t("loja.item:janela:1", c, "Adicionar item")
         t("loja.item:campo:1", c, "Pedido")
         t("loja.item:campo:2", c, "Valor")
@@ -239,6 +346,13 @@ class Loja:
         t("loja.pausa:resposta:3", c, "❌ Use dentro do ticket do pedido.")
         if self.site:
             t("loja.pausa:resposta:4", c, "❌ Não achei esse pedido no site.")
+
+        if self.site:
+            c = "/evento"
+            emb("evento", c, d("EVENTO", "DISPONÍVEL", "abra um ticket para pedir o seu", ["valor: `{valor}`"]), ["valor"])
+            t("loja.evento:resposta:1", c, "✅ Evento postado: {link}", ["link"])
+            t("loja.evento:resposta:2", c, "❌ O arquivo precisa ser uma imagem de até 10 MB.")
+            t("loja.evento:resposta:3", c, "❌ Não consegui postar: {erro}", ["erro"])
 
         c = "/repasse"
         t("loja.repasse:descricao:1", c, texto_repasse, ["jogo", "servico", "valor", "prazo", "exploracao", "restricoes"], 1)
@@ -389,11 +503,18 @@ class Loja:
 
         @tree.command(name="pix", description="Monta o carrinho: pedido e valor" + (", cupom" if self.cupom else "") + " e o Pix para pagar")
         @app_commands.guild_only()
-        @app_commands.describe(pedido="O que o cliente está comprando. Ex: 10 giros", valor="Valor deste pedido. Ex: 25,00")
-        async def cmd_pix(it: discord.Interaction, pedido: app_commands.Range[str, 1, 100], valor: str):
+        @app_commands.describe(pedido="Sem preencher, você escolhe pela tabela. Ou escreva. Ex: 10 giros", valor="Só se você escreveu o pedido. Ex: 25,00")
+        async def cmd_pix(it: discord.Interaction, pedido: app_commands.Range[str, 1, 100] | None = None, valor: str | None = None):
             await loja.comando_pix(it, pedido, valor)
 
         if self.site:
+            @tree.command(name="evento", description="Posta um evento neste canal: imagem, valor e menção")
+            @app_commands.guild_only()
+            @app_commands.rename(mencao="menção")
+            @app_commands.describe(imagem="Imagem do evento", valor="Ex: 18,00", mencao="Cargo que vai ser marcado")
+            async def cmd_evento(it: discord.Interaction, imagem: discord.Attachment, valor: app_commands.Range[str, 1, 100], mencao: discord.Role):
+                await loja.comando_evento(it, imagem, valor, mencao)
+
             @tree.command(name="pausar", description="Pausa o prazo do farm por alguns dias (ex.: conta banida)")
             @app_commands.guild_only()
             @app_commands.describe(dias="Quantos dias não contam, começando hoje", motivo="Opcional. Ex: ban de 7 dias",
@@ -477,7 +598,9 @@ class Loja:
             return
         partes = cid.split(":")
         try:
-            if partes[1] == "cart":
+            if partes[1] == "esc":
+                await self._clique_escolha(it, partes[2], int(partes[3]), partes[4], partes[5])
+            elif partes[1] == "cart":
                 await self._clique_carrinho(it, partes[2], int(partes[3]))
             elif partes[1] == "retomar":
                 await self._retomar(it, int(partes[2]))
@@ -632,37 +755,175 @@ class Loja:
             return None
         return {"id": uuid.uuid4().hex[:8], "pedido": limpo(pedido, 100), "valor": round(v, 2)}
 
-    async def comando_pix(self, it: discord.Interaction, pedido: str, valor: str):
+    async def comando_pix(self, it: discord.Interaction, pedido: str | None, valor: str | None):
         if not isinstance(it.channel, discord.TextChannel):
             return await it.response.send_message(TX("cmd_pix:resposta:c8f31118", "❌ Use este comando dentro de um canal de ticket."), ephemeral=True)
+        if not pedido and not valor:
+            return await self.mostrar_escolha(it, 0, novo=True)
         item = self._ler_item(pedido, valor)
         if not item:
             return await it.response.send_message(TX("cmd_pix:resposta:5ef03875", "❌ Valor inválido. Exemplo: `25,00` ou `15.50`."), ephemeral=True)
         await it.response.defer()
+        _, erro = await self._somar(it, 0, [item], it.followup.send)
+        if erro:
+            await self.aviso(it, erro)
+
+    async def _somar(self, it: discord.Interaction, cid: int, itens: list[dict], mandar=None) -> tuple[int, str]:
+        """Põe os itens no carrinho e devolve (carrinho, erro). cid 0: o que estiver aberto no canal, ou um novo."""
         async with self.trava:
-            c = await self.carrinho("canal_id = ? AND status = 'aberto'", (it.channel.id,))
-            if c and len(c["itens"]) >= MAX_ITENS:
-                return await self.aviso(it, self.tx("loja.carrinho:resposta:6", n=MAX_ITENS))
+            c = await self.carrinho("id = ? AND status = 'aberto'", (cid,)) if cid else await self.carrinho("canal_id = ? AND status = 'aberto'", (it.channel.id,))
+            if cid and not c:
+                return cid, self.tx("loja.carrinho:resposta:1")
+            if len(itens) + len(c["itens"] if c else []) > MAX_ITENS:
+                return cid, self.tx("loja.carrinho:resposta:6", n=MAX_ITENS)
             if c:
-                await self.gravar("UPDATE carrinhos SET itens = ? WHERE id = ?", (json.dumps(c["itens"] + [item], ensure_ascii=False), c["id"]))
-                antiga = c["msg_id"]
-                c = await self.carrinho("id = ?", (c["id"],))
+                await self.gravar("UPDATE carrinhos SET itens = ? WHERE id = ? AND status = 'aberto'", (json.dumps(c["itens"] + itens, ensure_ascii=False), c["id"]))
+                novo, antiga = c["id"], c["msg_id"]
             else:
                 antiga = None
                 async with aiosqlite.connect(self.g["DB_LOJA"]) as db:
                     cur = await db.execute("INSERT INTO carrinhos (guild_id, canal_id, cliente_id, autor_id, itens, em) VALUES (?, ?, ?, ?, ?, ?)", (
-                        it.guild.id, it.channel.id, self.cliente_do(it.channel), it.user.id, json.dumps([item], ensure_ascii=False), time.time()))
+                        it.guild.id, it.channel.id, self.cliente_do(it.channel), it.user.id, json.dumps(itens, ensure_ascii=False), time.time()))
                     await db.commit()
-                c = await self.carrinho("id = ?", (cur.lastrowid,))
-            cliente = c["cliente_id"]
-            msg = await it.followup.send(content=f"<@{cliente}>" if cliente else None, wait=True, **self._envio_carrinho(c),
-                                         allowed_mentions=discord.AllowedMentions(users=[discord.Object(cliente)] if cliente and not antiga else False, roles=False, everyone=False))
-            await self.gravar("UPDATE carrinhos SET msg_id = ? WHERE id = ?", (msg.id, c["id"]))
-        if antiga:  # o carrinho desce para o fim do chat, sem deixar dois
+                    novo = cur.lastrowid
+            if not cid:
+                c = await self.carrinho("id = ?", (novo,))
+                cliente = c["cliente_id"]
+                k = dict(content=f"<@{cliente}>" if cliente else None, **self._envio_carrinho(c), allowed_mentions=discord.AllowedMentions(
+                    users=[discord.Object(cliente)] if cliente and not antiga else False, roles=False, everyone=False))
+                msg = await mandar(wait=True, **k) if mandar else await it.channel.send(**k)
+                await self.gravar("UPDATE carrinhos SET msg_id = ? WHERE id = ?", (msg.id, novo))
+        if cid:
+            await self._redesenhar(cid)
+        elif antiga:  # o carrinho desce para o fim do chat, sem deixar dois
             try:
                 await it.channel.get_partial_message(antiga).delete()
             except discord.HTTPException:
                 pass
+        return novo, ""
+
+    # ---- escolher pela tabela
+    def catalogo(self) -> list[dict]:
+        """As tabelas do bot, com o que foi mudado no site, viradas em lista: tabela > categoria > itens."""
+        cant, saida = self.g["CANTINHO"], []
+        salvas = {t["id"]: t for t in cant._lista_cfg("tabelas")}
+        base = cant._tabelas_info(cant.guild())
+        um_so = lambda t: next(iter(m), "") if len(m := {x for x in ("script", "manual") if x in _simples(t)}) == 1 else ""
+        for t in [salvas.get(x["id"], x) for x in base] + [t for i, t in salvas.items() if i not in {x["id"] for x in base}]:
+            geral, cats = um_so(t["id"]) or um_so(t.get("nome")) or um_so(sem_enfeite(_texto_da_msg(t.get("inicio")))), []
+            for c in t.get("itens") or []:
+                nome, itens = sem_enfeite(c.get("rotulo")) or "Itens", ler_itens(_texto_da_msg(c.get("msg")))
+                metodo = geral or um_so(nome)
+                for parte in dict.fromkeys(i["parte"] for i in itens):
+                    pacotes = _pacotes(itens, parte)
+                    if len(pacotes) > 1:
+                        itens.append({"nome": self.tx("loja.escolha:campo:4"), "valor": 0, "nota": "", "parte": parte, "giros": pacotes})
+                cats.append(self._categoria(c["id"], nome, c.get("emoji"), itens, metodo))
+            nome = sem_enfeite(t.get("nome")).replace("Setup Tabelas", "Tabela")
+            saida.append({"h": _marca(t["id"]), "nome": f"{nome} ({geral.title()})" if geral and geral not in _simples(nome) else nome, "cats": [c for c in cats if c["itens"]]})
+        saida += self._outros_jogos()
+        return [t for t in saida if t["cats"]][:25]
+
+    @staticmethod
+    def _categoria(cid, nome: str, emoji, itens: list[dict], metodo: str) -> dict:
+        partes = {i["parte"] for i in itens}
+        for i in itens:
+            onde = i["parte"].capitalize() if len(partes) > 1 and i["parte"] else nome
+            i["rotulo"] = f"{onde}: {i['nome']}" if len(partes) > 1 and i["parte"] else i["nome"]
+            raiz = _simples(onde)[:4]
+            i["pedido"] = (i["nome"] if raiz in _simples(i["nome"]) and len(partes) == 1 else f"{onde}: {i['nome']}")[:88] + (f" ({metodo.title()})" if metodo else "")
+            i["unidade"] = bool(re.search(r"\b(por|cada|unidade)\b", _simples(f"{i['nome']} {i['nota']}")))
+            i["h"] = _marca(f"{i['rotulo']}|{i['valor']}|{i.get('giros')}")
+        return {"h": _marca(cid), "nome": nome[:100], "emoji": emoji or "", "itens": itens}
+
+    def _outros_jogos(self) -> list[dict]:
+        """Honkai, Waves e ZZZ, quando o bot tem o tabelas_jogos.py."""
+        mod = sys.modules.get("tabelas_jogos")
+        if not mod:
+            return []
+        try:
+            dados = mod._dados()
+        except (OSError, ValueError) as e:
+            print(f"[Carrinho] tabelas dos outros jogos: {e}")
+            return []
+        saida = []
+        for chave, j in dados.items():
+            for coluna, metodo in ((1, "script"), (2, "manual")) if j.get("metodos") else ((1, ""),):
+                cats = []
+                for c in j["cats"]:
+                    itens = [{"nome": i[0], "valor": float(i[coluna]), "nota": i[3] if len(i) > 3 else "", "parte": g.get("t") or ""}
+                             for g in c["grupos"] for i in g["itens"] if isinstance(i[coluna], (int, float)) and i[coluna] > 0]
+                    cats.append(self._categoria(c["id"], c["nome"], c.get("emoji"), itens, metodo))
+                saida.append({"h": _marca(f"{chave}|{metodo}"), "nome": j["nome"] + (f" ({metodo.title()})" if metodo else ""), "cats": [c for c in cats if c["itens"]]})
+        return saida
+
+    def item_da_tabela(self, i: dict, q: int) -> dict:
+        if i.get("giros"):
+            valor, pedido = valor_dos_giros(q, i["giros"]), i["pedido"].replace(i["nome"], f"{q} giros")
+        else:
+            valor, pedido = i["valor"] * q, f"{q}x {i['pedido']}" if q > 1 else i["pedido"]
+        return {"id": uuid.uuid4().hex[:8], "pedido": limpo(pedido, 100), "valor": round(valor, 2)}
+
+    def _envio_escolha(self, cid: int, tab: str, cat: str, aviso: str, emojis: bool) -> dict:
+        lista = self.catalogo()
+        t = next((x for x in lista if x["h"] == tab), None)
+        c = next((x for x in t["cats"] if x["h"] == cat), None) if t else None
+        v, fim = ui.View(timeout=None), f"{cid}:{t['h'] if t else '-'}:{c['h'] if c else '-'}"
+        if lista:
+            v.add_item(ui.Select(custom_id=f"loja:esc:tab:{fim}", placeholder=self.tx("loja.escolha:campo:1")[:150], options=[
+                discord.SelectOption(label=x["nome"][:100], value=x["h"], default=x is t) for x in lista]))
+        if t:
+            cant = sys.modules["cantinho"]
+            v.add_item(ui.Select(custom_id=f"loja:esc:cat:{fim}", placeholder=self.tx("loja.escolha:campo:2")[:150], options=[
+                discord.SelectOption(label=x["nome"], value=x["h"], default=x is c, emoji=cant._emoji(x["emoji"]) if emojis and x["emoji"] else None) for x in t["cats"][:25]]))
+        # o Discord aceita 25 por lista: tabela maior vira duas
+        for n in range(0, min(len(c["itens"]), 50) if c else 0, 25):
+            parte = c["itens"][n:n + 25]
+            v.add_item(ui.Select(custom_id=f"loja:esc:item{n // 25}:{fim}", placeholder=self.tx("loja.escolha:campo:3")[:150], max_values=min(5, len(parte)), options=[
+                discord.SelectOption(label=i["rotulo"][:100], value=f"{n + k}:{i['h']}",
+                                     description=(" · ".join(x for x in ("" if i.get("giros") else self.brl(i["valor"]), i["nota"]) if x) or None)) for k, i in enumerate(parte)]))
+        v.add_item(ui.Button(custom_id=f"loja:esc:mao:{fim}", label=self.tx("loja.escolha:botao:mao")[:80], emoji="✏️"))
+        v.stop()
+        return {"embed": self.embed("escolha", status=aviso or self.tx("loja.escolha:resposta:1")), "view": v}
+
+    async def mostrar_escolha(self, it: discord.Interaction, cid: int, tab: str = "-", cat: str = "-", aviso: str = "", novo: bool = False):
+        if novo and not self.catalogo():  # ainda sem tabela montada no site: vai direto para escrever
+            return await it.response.send_modal(ModalItem(self, cid))
+        for emojis in (True, False):  # emoji de um servidor em que o bot não está faz o Discord recusar a lista toda
+            envio = self._envio_escolha(cid, tab, cat, aviso, emojis)
+            try:
+                if novo:
+                    return await it.response.send_message(**envio, ephemeral=True)
+                return await it.response.edit_message(**envio)
+            except discord.HTTPException as e:
+                if not emojis or e.status != 400:
+                    raise
+
+    async def _clique_escolha(self, it: discord.Interaction, acao: str, cid: int, tab: str, cat: str):
+        if not self.equipe(it):
+            return await self.aviso(it, self.tx("loja.carrinho:resposta:3"))
+        valores = (it.data or {}).get("values") or []
+        if acao == "mao":
+            return await it.response.send_modal(ModalItem(self, cid))
+        if acao == "tab":
+            return await self.mostrar_escolha(it, cid, *valores[:1])
+        if acao == "cat":
+            return await self.mostrar_escolha(it, cid, tab, *valores[:1])
+        t = next((x for x in self.catalogo() if x["h"] == tab), None)
+        itens = next((x["itens"] for x in t["cats"] if x["h"] == cat), []) if t else []
+        escolhidos = []
+        for v in valores[:5]:
+            n, _, h = v.partition(":")
+            if not n.isdigit() or int(n) >= len(itens) or itens[int(n)]["h"] != h:  # o valor mudou no site com a lista aberta
+                return await self.mostrar_escolha(it, cid, tab, cat, self.tx("loja.escolha:resposta:4"))
+            escolhidos.append(itens[int(n)])
+        if any(i["unidade"] or i.get("giros") for i in escolhidos):
+            return await it.response.send_modal(ModalQuantidade(self, cid, tab, cat, escolhidos))
+        await self.por_da_tabela(it, cid, tab, cat, [self.item_da_tabela(i, 1) for i in escolhidos])
+
+    async def por_da_tabela(self, it: discord.Interaction, cid: int, tab: str, cat: str, itens: list[dict]):
+        novo, erro = await self._somar(it, cid, itens)
+        await self.mostrar_escolha(it, novo, tab, cat, erro or self.tx("loja.escolha:resposta:2", itens=", ".join(f"`{i['pedido']}`" for i in itens)))
 
     async def _clique_carrinho(self, it: discord.Interaction, acao: str, cid: int):
         c = await self.carrinho("id = ? AND status = 'aberto'", (cid,))
@@ -676,7 +937,7 @@ class Loja:
         if not equipe and not c["cliente_id"]:  # canal que não é ticket: o cliente é quem usou o carrinho primeiro
             await self.gravar("UPDATE carrinhos SET cliente_id = ? WHERE id = ? AND cliente_id IS NULL", (it.user.id, cid))
         if acao == "mais":
-            await it.response.send_modal(ModalItem(self, cid))
+            await self.mostrar_escolha(it, cid, novo=True)
         elif acao == "cupom" and self.cupom:
             await it.response.send_modal(ModalCupom(self, cid))
         elif acao == "menos":
@@ -700,14 +961,9 @@ class Loja:
         if not item:
             return await it.response.send_message(TX("cmd_pix:resposta:5ef03875", "❌ Valor inválido. Exemplo: `25,00` ou `15.50`."), ephemeral=True)
         await it.response.defer()
-        async with self.trava:
-            c = await self.carrinho("id = ? AND status = 'aberto'", (cid,))
-            if not c:
-                return await self.aviso(it, self.tx("loja.carrinho:resposta:1"))
-            if len(c["itens"]) >= MAX_ITENS:
-                return await self.aviso(it, self.tx("loja.carrinho:resposta:6", n=MAX_ITENS))
-            await self.gravar("UPDATE carrinhos SET itens = ? WHERE id = ? AND status = 'aberto'", (json.dumps(c["itens"] + [item], ensure_ascii=False), cid))
-        await self._redesenhar(cid)
+        _, erro = await self._somar(it, cid, [item])
+        if erro:
+            await self.aviso(it, erro)
 
     async def _tirar_item(self, it: discord.Interaction, cid: int, item: str):
         async with self.trava:
@@ -726,8 +982,9 @@ class Loja:
             pass
 
     # ---- cupom
-    async def conferir_cupom(self, codigo: str, c: dict, guild) -> dict:
-        """{'erro': texto} ou {'codigo', 'pct', 'pendente'}. pendente: a equipe precisa aprovar."""
+    async def conferir_cupom(self, codigo: str, c: dict, guild, dona: bool = False) -> dict:
+        """{'erro': texto} ou {'codigo', 'pct', 'pendente'}. pendente: a equipe precisa aprovar.
+        dona: ela pode usar qualquer cupom, para testar. Num ticket de cliente, continua valendo uma vez por pessoa."""
         cod, cliente = re.sub(r"\s+", "", codigo or "").upper(), c["cliente_id"]
         terca = await self.g["cupom_terca_do_carrinho"](cod, cliente)
         if terca is not None:
@@ -735,18 +992,18 @@ class Loja:
                 return {"erro": self.tx("loja.cupom:resposta:1")}
             if await self.ler("SELECT 1 FROM cupons_usados WHERE codigo = ? AND carrinho != ?", (cod, c["id"])):
                 return {"erro": self.tx("loja.cupom:resposta:1")}
-            if not await self.g["ja_comprou"](guild, cliente):
+            if not dona and not await self.g["ja_comprou"](guild, cliente):
                 return {"erro": self.tx("loja.cupom:resposta:3")}
             return {"codigo": cod, "pct": float(terca), "pendente": False}
         r = next((x for x in self.g["cupons_da_loja"]() if x["codigo"] == cod and x.get("ativo", True)), None)
         if not r:
             return {"erro": self.tx("loja.cupom:resposta:1")}
-        regra = r.get("regra")
+        regra = "livre" if dona else r.get("regra")
         if regra == "primeira" and await self.g["ja_comprou"](guild, cliente):
             return {"erro": self.tx("loja.cupom:resposta:2")}
         if regra == "clientes" and not await self.g["ja_comprou"](guild, cliente):
             return {"erro": self.tx("loja.cupom:resposta:3")}
-        if r.get("vezes") in ("uma", "ano") and cliente:
+        if r.get("vezes") in ("uma", "ano") and cliente and cliente not in self.g["IDS_USUARIOS_TOTAL"]:
             desde = time.time() - 365 * 86400 if r["vezes"] == "ano" else 0
             if await self.ler("SELECT 1 FROM cupons_usados WHERE codigo = ? AND cliente_id = ? AND carrinho != ? AND em > ?", (cod, cliente, c["id"], desde)):
                 return {"erro": self.tx("loja.cupom:resposta:4")}
@@ -759,10 +1016,11 @@ class Loja:
             c = await self.carrinho("id = ? AND status = 'aberto'", (cid,))
             if not c:
                 return await self.aviso(it, self.tx("loja.carrinho:resposta:1"))
-            r = await self.conferir_cupom(codigo, c, it.guild)
+            dona = it.user.id in self.g["IDS_USUARIOS_TOTAL"]
+            r = await self.conferir_cupom(codigo, c, it.guild, dona)
             if "erro" in r:
                 return await self.aviso(it, r["erro"])
-            await self.gravar("UPDATE carrinhos SET cupom = ?, pct = ?, cupom_ok = ? WHERE id = ? AND status = 'aberto'", (r["codigo"], r["pct"], not r["pendente"], cid))
+            await self.gravar("UPDATE carrinhos SET cupom = ?, pct = ?, cupom_ok = ? WHERE id = ? AND status = 'aberto'", (r["codigo"], r["pct"], 2 if dona else int(not r["pendente"]), cid))
         await self._redesenhar(cid)
         await self.aviso(it, self.tx("loja.cupom:resposta:5") if r["pendente"] else self.tx("loja.cupom:resposta:6", pct=f"{r['pct']:g}"))
 
@@ -776,7 +1034,7 @@ class Loja:
             if c["cupom"] and not c["cupom_ok"]:
                 return await self.aviso(it, self.tx("loja.cupom:resposta:8"))
             if c["cupom"]:  # confere de novo: pode ter sido usado em outro ticket enquanto isso
-                r = await self.conferir_cupom(c["cupom"], c, it.guild)
+                r = await self.conferir_cupom(c["cupom"], c, it.guild, c["cupom_ok"] == 2)  # 2: foi a dona que colocou
                 if "erro" in r:
                     await self.gravar("UPDATE carrinhos SET cupom = NULL, pct = 0, cupom_ok = 1 WHERE id = ?", (cid,))
                     await self._redesenhar(cid)
@@ -786,7 +1044,7 @@ class Loja:
                 return await self.aviso(it, self.tx("loja.carrinho:resposta:7"))
             if not await self.gravar("UPDATE carrinhos SET status = 'gerando' WHERE id = ? AND status = 'aberto'", (cid,)):
                 return
-            if c["cupom"]:
+            if c["cupom"] and c["cliente_id"] not in (None, *self.g["IDS_USUARIOS_TOTAL"]):  # teste da dona não gasta o cupom
                 await self.gravar("INSERT OR REPLACE INTO cupons_usados VALUES (?, ?, ?, ?, 0)", (cid, c["cupom"], c["cliente_id"], time.time()))
         await self._redesenhar(cid)  # os botões somem já, para ninguém confirmar duas vezes
         try:
@@ -832,6 +1090,25 @@ class Loja:
         else:
             return
         await self._redesenhar(c["id"])
+
+    # ==========================================================================
+    # /evento (só na DS)
+    # ==========================================================================
+    async def comando_evento(self, it: discord.Interaction, imagem: discord.Attachment, valor: str, cargo: discord.Role):
+        if not self._eh_imagem(imagem) or imagem.size > 10_000_000:
+            return await self.aviso(it, self.tx("loja.evento:resposta:2"))
+        await it.response.defer(ephemeral=True)
+        num, ext = valor_numero(valor), re.search(r"\.(png|jpe?g|webp|gif)$", imagem.filename or "", re.I)
+        nome = f"evento{ext[0].lower() if ext else '.png'}"
+        todos = cargo.is_default()
+        try:
+            e = self.embed("evento", valor=self.brl(num) if num is not None else limpo(valor, 100))
+            e.set_image(url=f"attachment://{nome}")
+            msg = await it.channel.send(content="@everyone" if todos else cargo.mention, embed=e, file=discord.File(io.BytesIO(await imagem.read()), filename=nome),
+                                        allowed_mentions=discord.AllowedMentions(everyone=todos, roles=False if todos else [cargo], users=False))
+        except discord.HTTPException as erro:
+            return await self.aviso(it, self.tx("loja.evento:resposta:3", erro=str(erro)[:200]))
+        await self.aviso(it, self.tx("loja.evento:resposta:1", link=msg.jump_url))
 
     # ==========================================================================
     # /pausar
