@@ -307,6 +307,7 @@ LOGIN_PADRAO = {
 # Formulário do /exploracao. Começa desligado: a dona liga e muda as perguntas no site, em Cantinho > Exploração.
 EXPLORACAO_PADRAO = {
     "ativo": False,
+    "guias": [],  # passo a passo com imagens, um botão cada
     "imagens": True,  # botão de enviar imagens
     "titulo": "Ficha de Exploração",
     "perguntas": [
@@ -331,6 +332,21 @@ def embed_ficha(respostas: list[tuple[str, str, bool]], cor) -> discord.Embed:
             valor = f"```\n{resposta}\n```" if "\n" in resposta or "`" in resposta else f"```{resposta}```"
         e.add_field(name=f"{n:02d}⠀﹒⠀𖹭⠀﹒⠀﹕{pergunta}﹕﹕", value=valor[:1024], inline=False)
     return e
+
+
+def ler_ficha(e: discord.Embed) -> dict[str, str]:
+    """O contrário da embed_ficha: pergunta -> resposta, sem a decoração."""
+    saida = {}
+    for f in e.fields:
+        m = re.fullmatch(r"\d+⠀﹒⠀𖹭⠀﹒⠀﹕(.*)﹕﹕", f.name or "", re.S)
+        v = f.value or ""
+        if len(v) >= 6 and v.startswith("```") and v.endswith("```"):
+            v = v[3:-3]
+            v = v[1:-1] if v.startswith("\n") and v.endswith("\n") else v
+        elif v == "não informado":
+            v = ""
+        saida[m[1] if m else f.name] = v
+    return saida
 
 
 # ==============================================================================
@@ -385,16 +401,20 @@ class _Escolha:
         return str(v or ", ".join(getattr(self.item, "values", None) or []))
 
 
-def campos_formulario(modal: ui.Modal, perguntas: list[dict], curto: int, longo: int) -> list:
-    """Põe as perguntas do site no formulário: de escrever ou de escolher."""
+def campos_formulario(modal: ui.Modal, perguntas: list[dict], curto: int, longo: int, valores: list[str] | None = None) -> list:
+    """Põe as perguntas do site no formulário: de escrever ou de escolher. valores: respostas que já vêm preenchidas."""
     campos, rotulo = [], getattr(ui, "Label", None)  # discord.py 2.6+
     tem = bool(rotulo) and any(p.get("tipo") == "opcoes" and p.get("opcoes") for p in perguntas[:5])
-    for p in perguntas[:5]:
+    for n, p in enumerate(perguntas[:5]):
+        ja = valores[n] if valores and n < len(valores) else ""
         texto, dica, ops = p["pergunta"][:45], p.get("dica") or None, p.get("opcoes") or []
         obrig = bool(p.get("obrigatoria"))
         if tem and p.get("tipo") == "opcoes" and ops:
             ops = [{"label": o["nome"][:100], "value": o["nome"][:100], "description": (o.get("descricao") or "")[:100] or None} for o in ops[:25]]
             varias = bool(p.get("varias"))
+            marcadas = [o for o in ops if ja and (o["value"] == ja or (varias and o["value"] in ja.split(", ")))]
+            for o in marcadas if varias else marcadas[:1]:
+                o["default"] = True
             if not varias and hasattr(ui, "RadioGroup") and 2 <= len(ops) <= 10:  # discord.py 2.7+
                 item = ui.RadioGroup(required=obrig, options=[discord.RadioGroupOption(**o) for o in ops])
             else:
@@ -406,7 +426,8 @@ def campos_formulario(modal: ui.Modal, perguntas: list[dict], curto: int, longo:
             continue
         if not dica and ops:
             dica = " ou ".join(o["nome"] for o in ops)[:100]  # biblioteca antiga: vira pergunta de escrever
-        k = dict(placeholder=dica, required=obrig, max_length=longo if p.get("longa") else curto,
+        maximo = longo if p.get("longa") else curto
+        k = dict(placeholder=dica, required=obrig, max_length=maximo, default=ja[:maximo] or None,
                  style=discord.TextStyle.paragraph if p.get("longa") else discord.TextStyle.short)
         campo = ui.TextInput(**k) if tem else ui.TextInput(label=texto, **k)
         modal.add_item(rotulo(text=texto, component=campo) if tem else campo)
@@ -1244,11 +1265,11 @@ class Cantinho(_Extras):
         salvo = self.secao("login")
         return salvo if salvo.get("perguntas") else LOGIN_PADRAO
 
-    def campos_login(self, modal) -> tuple[list[dict], list]:
-        """Põe as perguntas da ficha de login no formulário: de escrever ou de escolher."""
+    def campos_login(self, modal, antes: dict | None = None) -> tuple[list[dict], list]:
+        """Põe as perguntas da ficha de login no formulário: de escrever ou de escolher. antes: respostas para corrigir."""
         perguntas = self.ficha_login()["perguntas"][:5]
         numeradas = [p | {"pergunta": f"{n:02d} • {p['pergunta']}"[:45]} for n, p in enumerate(perguntas, 1)]
-        return perguntas, campos_formulario(modal, numeradas, 200, 600)
+        return perguntas, campos_formulario(modal, numeradas, 200, 600, [(antes or {}).get(p["pergunta"], "") for p in perguntas])
 
     # ---- textos do bot
     def _aplicar_textos(self):

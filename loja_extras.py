@@ -1,5 +1,5 @@
 """
-Loja: carrinho do /pix, /repasse, /pausar, formulário do /exploracao e aviso de pago no PV.
+Loja: /carrinho, /pix, /maispedido, /repasse, /pausar, botões do /exploracao, correção da ficha de login e aviso de pago no PV.
 O mesmo arquivo vai nos 3 bots. Nos bots com completo=True ele também cuida do /pedidogeral
 e do tópico do farm (pedido finalizado, Pix e pagamento). Na Damselette isso já está no bot.py.
 
@@ -21,7 +21,7 @@ import aiosqlite
 import discord
 from discord import app_commands, ui
 
-from cantinho import TX, TXC, campos_formulario, embed_ficha
+from cantinho import TX, TXC, campos_formulario, embed_ficha, ler_ficha
 
 FUSO = timezone(timedelta(hours=-3))
 EMOJI_PAGO = "✅"
@@ -223,6 +223,29 @@ class ModalExploracao(ui.Modal):
             print(f"[Exploração] não consegui fixar a ficha: {str(e)[:150]}")
 
 
+class ModalEditarLogin(ui.Modal):
+    """Corrige a ficha de login que já foi enviada. As perguntas vêm preenchidas com o que está lá."""
+
+    def __init__(self, loja, msg: discord.Message):
+        super().__init__(title=loja.tx("loja.login:janela:1")[:45], timeout=1800)
+        self.loja, self.antes = loja, ler_ficha(msg.embeds[0])
+        self.perguntas, self.campos = loja.g["CANTINHO"].campos_login(self, self.antes)
+
+    async def on_submit(self, it: discord.Interaction):
+        respostas = [(p["pergunta"], c.value.strip(), p.get("copiar", True)) for p, c in zip(self.perguntas, self.campos)]
+        if {p: r for p, r, _ in respostas} == self.antes:
+            return await self.loja.aviso(it, self.loja.tx("loja.login:resposta:2"))
+        e = embed_ficha(respostas, it.message.embeds[0].colour)
+        e.set_footer(text=self.loja.tx("loja.login:rodape:1", data=f"{datetime.now(FUSO):%d/%m às %H:%M}")[:2048])
+        await it.response.edit_message(embed=e)  # é a mesma mensagem, então continua fixada
+        farm = await self.loja.farm_do_ticket(it.channel_id)
+        try:  # quem já copiou os dados antigos precisa saber
+            await it.message.reply(content=f"<@{farm}>" if farm else None, embed=self.loja.embed("login", cliente=it.user.mention), mention_author=False,
+                                   allowed_mentions=discord.AllowedMentions(users=[discord.Object(farm)] if farm else False, roles=False, everyone=False, replied_user=False))
+        except discord.HTTPException as erro:
+            print(f"[Login] aviso de correção: {str(erro)[:150]}")
+
+
 class ModalImagens(ui.Modal):
     """O cliente escolhe até 10 imagens de uma vez, no /exploracao."""
 
@@ -267,6 +290,7 @@ class Loja:
         self.completo, self.avalia, self.cadastro, self.cupom, self.site = completo, avalia, cadastro, cupom, site
         self.topico_padrao = g["NOME_TOPICO_FARM"]
         self.trava = asyncio.Lock()
+        self.trava_fim = asyncio.Lock()
         self.modelos: dict[str, tuple] = {}  # chave -> (grupo, embed, texto, variáveis)
         self._textos_base(texto_repasse)
         self._comandos()
@@ -285,7 +309,7 @@ class Loja:
         def emb(nome, grupo, texto, variaveis, cor=None):
             t(f"loja.{nome}:descricao:1", grupo, texto, variaveis, 1)
             t(f"loja.{nome}:cor:1", grupo, self.cor if cor is None else cor, (), 1)
-        c = "Carrinho do /pix"
+        c = "/carrinho"
         emb("carrinho", c, d("CARRINHO", "COMPRAS", "{status}", ["cliente: {cliente}", "{itens}", "{conta}"]).replace(self.linha + "{itens}", "{itens}").replace(self.linha + "{conta}", "{conta}"),
             ["cliente", "itens", "conta", "total", "status"])
         t("loja.carrinho:descricao:item", c, self.linha + "`{pedido}`: `{valor}`", ["pedido", "valor"])
@@ -335,6 +359,25 @@ class Loja:
         t("loja.carrinho:resposta:6", c, "O carrinho aceita até {n} itens.", ["n"])
         t("loja.carrinho:resposta:7", c, "Com o cupom o total ficou zerado, e o Pix precisa de um valor. Fale com a equipe ✿")
 
+        c = "/maispedido"
+        emb("mais", c, d("PEDIDO", "NOVO", "quando terminar, é só usar o `/feedback` de novo", [
+            "farm: {farm}", "serviço: `{servico}`", "prazo: `{prazo}`"]), ["farm", "servico", "prazo"])
+        t("loja.mais:resposta:1", c, "✅ Pedido registrado para {farm}: `{servico}`, recebe `{valor}`.\nQuando usarem `/feedback` aqui, ele sai nos pedidos finalizados do farm.", ["farm", "servico", "valor"])
+        t("loja.mais:resposta:2", c, "❌ Use dentro do ticket do cliente.")
+        t("loja.mais:resposta:3", c, "❌ Não achei qual farm assumiu este ticket. Use de novo e preencha o campo `farm`.")
+        t("loja.mais:resposta:4", c, "❌ Escreva só o valor que o farm recebe, por exemplo `15,30`.")
+        t("loja.mais:resposta:5", c, "❌ O farm deste ticket saiu do servidor. Use de novo e preencha o campo `farm`.")
+        t("loja.mais:resposta:6", c, "❌ Não consegui registrar: {erro}", ["erro"])
+        t("loja.mais:resposta:7", c, "O pedido tinha sumido do tópico do farm, então mandei de novo ✿")
+
+        c = "Corrigir a ficha de login"
+        emb("login", c, d("LOGIN", "CORRIGIDO", "confira a ficha antes de entrar na conta", ["corrigido por: {cliente}"]), ["cliente"])
+        t("loja.login:botao:1", c, "Editar dados")
+        t("loja.login:janela:1", c, "Corrigir meus dados")
+        t("loja.login:rodape:1", c, "corrigido em {data}", ["data"])
+        t("loja.login:resposta:1", c, "Só o cliente deste ticket e a equipe podem corrigir a ficha.")
+        t("loja.login:resposta:2", c, "Os dados continuam iguais, não mudei nada ✿")
+
         c = "/pausar"
         emb("pausa", c, d("PRAZO", "PAUSADO", "esses dias não contam no prazo", [
             "farm: {farm}", "dias pausados: `{dias}`", "de `{de}` até `{ate}`", "motivo: `{motivo}`", "prazo do pedido: `{prazo}`"]),
@@ -366,6 +409,11 @@ class Loja:
         t("loja.ficha:botao:1", c, "⚘१﹒⠀Preencher﹑ 𖹭")
         t("loja.ficha:resposta:1", c, "Este formulário está desligado.")
         t("loja.ficha:cor:1", c, self.cor, (), 0)
+        c = "Passo a passo do /exploracao"
+        emb("guia", c, d("PASSO", "A PASSO", "`{n}` de `{total}`⠀﹒⠀{titulo}", ["{texto}"]).replace(self.linha + "{texto}", "{texto}"), ["n", "total", "titulo", "texto", "botao"])
+        t("loja.guia:botao:1", c, "Voltar")
+        t("loja.guia:botao:2", c, "Próximo")
+        t("loja.guia:resposta:1", c, "Este passo a passo mudou agora há pouco. Use o `/exploracao` de novo ✿")
         c = "Imagens do /exploracao"
         emb("imagens", c, d("EXPLORAÇÃO", "IMAGENS", "a equipe já vai conferir", ["enviadas por: {cliente}", "quantidade: `{n}`"]), ["cliente", "n"])
         t("loja.imagens:botao:1", c, "Enviar imagens")
@@ -399,7 +447,7 @@ class Loja:
         t("loja.topico:resposta:1", c, "Use este comando dentro do tópico do farm.")
         t("loja.topico:resposta:2", c, "Pronto! Os pedidos finalizados de {farm} vão sair neste tópico ✿", ["farm"])
         t("loja.topico:resposta:3", c, "O farm {farm} ainda não tem um tópico com o Pix. O pedido ficou guardado e sai lá assim que ele se cadastrar, ou assim que você usar `/topicofarm` no tópico dele.", ["farm"])
-        t("loja.topico:resposta:4", c, "Este ticket já foi finalizado antes: {link}", ["link"])
+        t("loja.topico:resposta:4", c, "Este ticket já foi finalizado: {link}\nSe o cliente pediu mais, registre com `/maispedido` e use o `/feedback` de novo.", ["link"])
         t("loja.topico:resposta:5", c, "Não consegui mandar o pedido no tópico do farm agora. Ele ficou guardado: use `/topicofarm` no tópico dele para tentar de novo.")
         if self.cadastro:
             emb("cadastro", c, d("CADASTRO", "FARM", "clique no botão para cadastrar seu Pix", ["seu tópico é criado no fórum dos farms", "os pedidos finalizados e os pagamentos saem nele"]), [])
@@ -484,6 +532,15 @@ class Loja:
                     CREATE TABLE IF NOT EXISTS finalizados_farm (canal_id INTEGER PRIMARY KEY, farm_id INTEGER NOT NULL, ticket TEXT, valor TEXT,
                         atraso TEXT, servico TEXT, tempo TEXT, valor_final REAL, topico_id INTEGER, msg_id INTEGER, pago_em REAL, criado_em REAL);
                 """)
+            async with db.execute("SELECT 1 FROM sqlite_master WHERE name = 'finalizados_farm'") as cur:
+                tem = await cur.fetchone()
+            if tem:  # um ticket pode ter vários pedidos: ticket_id é o canal, pedidos são os que já foram para o tópico
+                for coluna in ("ticket_id INTEGER", "pedidos TEXT"):
+                    try:
+                        await db.execute(f"ALTER TABLE finalizados_farm ADD COLUMN {coluna}")
+                    except aiosqlite.OperationalError:
+                        pass
+                await db.execute("UPDATE finalizados_farm SET ticket_id = canal_id WHERE ticket_id IS NULL AND canal_id > 0")
             await db.execute("DELETE FROM cupons_usados WHERE pago = 0 AND carrinho IN (SELECT id FROM carrinhos WHERE status = 'aberto')")
             await db.commit()
         if self.completo:  # o que estava em aberto antes de o bot reiniciar volta para a memória
@@ -501,11 +558,25 @@ class Loja:
         jogos = [app_commands.Choice(name=n, value=s) for n, s in self.g["JOGOS_PEDIDO"]]
         metodos = [app_commands.Choice(name="Manual", value="manual"), app_commands.Choice(name="Script", value="script")]
 
-        @tree.command(name="pix", description="Monta o carrinho: pedido e valor" + (", cupom" if self.cupom else "") + " e o Pix para pagar")
+        @tree.command(name="carrinho", description="Monta o carrinho: pedido e valor" + (", cupom" if self.cupom else "") + " e o Pix para pagar")
         @app_commands.guild_only()
         @app_commands.describe(pedido="Sem preencher, você escolhe pela tabela. Ou escreva. Ex: 10 giros", valor="Só se você escreveu o pedido. Ex: 25,00")
-        async def cmd_pix(it: discord.Interaction, pedido: app_commands.Range[str, 1, 100] | None = None, valor: str | None = None):
-            await loja.comando_pix(it, pedido, valor)
+        async def cmd_carrinho(it: discord.Interaction, pedido: app_commands.Range[str, 1, 100] | None = None, valor: str | None = None):
+            await loja.comando_carrinho(it, pedido, valor)
+
+        @tree.command(name="pix", description="Gera uma cobrança Pix automática via Mercado Pago")
+        @app_commands.guild_only()
+        @app_commands.describe(valor="Valor da cobrança (ex: 25,00 ou 25.50)", descricao="Descrição do serviço")
+        async def cmd_pix(it: discord.Interaction, valor: str, descricao: app_commands.Range[str, 1, 200] = f"Serviço {self.nome}"):
+            await loja.comando_pix(it, valor, descricao)
+
+        @tree.command(name="maispedido", description="Registra outro pedido neste ticket, para o farm que já assumiu")
+        @app_commands.guild_only()
+        @app_commands.describe(servico="O que o cliente pediu a mais. Ex: 20 giros", valor="Quanto o farm recebe, inteiro. Ex: 15,30",
+                               prazo="Ex: 3 dias (ou -)", farm="Sem preencher, vale o farm que assumiu este ticket")
+        async def cmd_mais_pedido(it: discord.Interaction, servico: app_commands.Range[str, 1, 300], valor: str,
+                                  prazo: app_commands.Range[str, 1, 100] = "-", farm: discord.Member | None = None):
+            await loja.comando_mais_pedido(it, servico, valor, prazo, farm)
 
         if self.site:
             @tree.command(name="evento", description="Posta um evento neste canal: imagem, valor e menção")
@@ -609,6 +680,12 @@ class Loja:
                 if not ficha:
                     return await self.aviso(it, self.tx("loja.ficha:resposta:1"))
                 await it.response.send_modal(ModalExploracao(self, ficha))
+            elif partes[1] == "guia":
+                await self._clique_guia(it, partes[2], int(partes[3]))
+            elif partes[1] == "login":
+                if it.user.id not in (int(partes[2]), self.cliente_do(it.channel)) and not self.equipe(it):
+                    return await self.aviso(it, self.tx("loja.login:resposta:1"))
+                await it.response.send_modal(ModalEditarLogin(self, it.message))
             elif partes[1] == "imagens":
                 if not hasattr(ui, "FileUpload"):  # discord.py antigo na hospedagem
                     return await self.aviso(it, self.tx("loja.imagens:resposta:1"))
@@ -634,7 +711,36 @@ class Loja:
             botoes.append(("loja:imagens", self.tx("loja.imagens:botao:1"), "📷", "secondary"))
         if self.ficha_exploracao():
             botoes.insert(0, ("loja:exploracao", self.tx("loja.ficha:botao:1"), "", "primary"))
+        for g in reversed(self.guias()):
+            botoes.insert(0, (f"loja:guia:{g['id']}:0", g["nome"], g.get("emoji"), "secondary"))
         return {"view": self._botoes(botoes)} if botoes else {}
+
+    def guias(self) -> list[dict]:
+        """Os passo a passo montados no site, em Cantinho > Exploração."""
+        return [g for g in self.g["CANTINHO"].secao("exploracao").get("guias") or [] if g.get("passos")][:5]
+
+    async def _clique_guia(self, it: discord.Interaction, gid: str, n: int):
+        """Um passo por vez, só para quem clicou. Voltar e Próximo trocam a mesma mensagem."""
+        g = next((x for x in self.guias() if x["id"] == gid), None)
+        if not g:
+            return await self.aviso(it, self.tx("loja.guia:resposta:1"))
+        total = len(g["passos"])
+        n = max(0, min(n, total - 1))
+        p = g["passos"][n]
+        e = self.embed("guia", n=str(n + 1), total=str(total), titulo=p.get("titulo") or g["nome"], texto=p.get("texto") or "", botao=g["nome"])
+        if not p.get("texto"):  # só imagem: tira a linha vazia e o enfeite que ficaria repetido
+            e.description = re.sub(r"^(.+)\n\s*\1$", r"\1", e.description, flags=re.M)
+        if p.get("imagem"):
+            e.set_image(url=p["imagem"])
+        v = self._botoes([(f"loja:guia:{gid}:{n - 1}", self.tx("loja.guia:botao:1"), "◀️", "secondary", n == 0),
+                          (f"loja:guia:{gid}:{n + 1}", self.tx("loja.guia:botao:2"), "▶️", "primary", n == total - 1)]) if total > 1 else None
+        if it.message and it.message.flags.ephemeral:
+            return await it.response.edit_message(embed=e, view=v)
+        await it.response.send_message(embed=e, ephemeral=True, **({"view": v} if v else {}))
+
+    # ---- corrigir a ficha de login
+    def botao_login(self, quem: int) -> ui.View:
+        return self._botoes([(f"loja:login:{quem}", self.tx("loja.login:botao:1"), "✏️", "secondary")])
 
     @staticmethod
     def _eh_imagem(a) -> bool:
@@ -676,14 +782,15 @@ class Loja:
         await it.delete_original_response()
 
     # ---- a última imagem do ticket, que vai junto com o pedido finalizado
-    async def guardar_imagem(self, canal: discord.TextChannel):
+    async def guardar_imagem(self, canal: discord.TextChannel, chave: int = 0, desde: float = 0):
         """Guarda a última imagem que alguém mandou antes do /feedback. O link do Discord morre quando o ticket fecha, então vai a imagem mesmo."""
         try:
-            async for m in canal.history(limit=500):
+            depois = datetime.fromtimestamp(desde, timezone.utc) if desde else None  # no segundo pedido, a foto do primeiro não vale
+            async for m in canal.history(limit=500, after=depois, oldest_first=False):
                 imagens = [a for a in m.attachments if self._eh_imagem(a) and a.size <= canal.guild.filesize_limit] if not m.author.bot else []
                 if imagens:
                     a = imagens[-1]
-                    await self.gravar("INSERT OR REPLACE INTO imagens_farm VALUES (?, ?, ?)", (canal.id, a.filename, await a.read()))
+                    await self.gravar("INSERT OR REPLACE INTO imagens_farm VALUES (?, ?, ?)", (chave or canal.id, a.filename, await a.read()))
                     return
         except discord.HTTPException as e:
             print(f"[Finalizado] imagem de {canal.id}: {str(e)[:200]}")
@@ -755,7 +862,7 @@ class Loja:
             return None
         return {"id": uuid.uuid4().hex[:8], "pedido": limpo(pedido, 100), "valor": round(v, 2)}
 
-    async def comando_pix(self, it: discord.Interaction, pedido: str | None, valor: str | None):
+    async def comando_carrinho(self, it: discord.Interaction, pedido: str | None, valor: str | None):
         if not isinstance(it.channel, discord.TextChannel):
             return await it.response.send_message(TX("cmd_pix:resposta:c8f31118", "❌ Use este comando dentro de um canal de ticket."), ephemeral=True)
         if not pedido and not valor:
@@ -767,6 +874,21 @@ class Loja:
         _, erro = await self._somar(it, 0, [item], it.followup.send)
         if erro:
             await self.aviso(it, erro)
+
+    async def comando_pix(self, it: discord.Interaction, valor: str, descricao: str):
+        """O Pix direto: valor e descrição, sem carrinho."""
+        if not isinstance(it.channel, discord.TextChannel):
+            return await it.response.send_message(TX("cmd_pix:resposta:c8f31118", "❌ Use este comando dentro de um canal de ticket."), ephemeral=True)
+        num = self.g["parse_valor_mp"](valor)
+        if num is None:
+            return await it.response.send_message(TX("cmd_pix:resposta:5ef03875", "❌ Valor inválido. Exemplo: `25,00` ou `15.50`."), ephemeral=True)
+        await it.response.defer()
+        try:
+            dados = await self._gerar_pix(it, num, descricao, it.user.id, self.cliente_do(it.channel), it.followup.send)
+        except Exception as e:
+            print(f"[Pix] {type(e).__name__}: {str(e)[:300]}")
+            return await it.followup.send(TX("cmd_pix:resposta:ec96de5a", f"❌ Erro ao gerar Pix: `{str(e)[:300]}`", erro=str(e)[:300]), ephemeral=True)
+        self.g["iniciar_monitoramento_pagamento"](dados)
 
     async def _somar(self, it: discord.Interaction, cid: int, itens: list[dict], mandar=None) -> tuple[int, str]:
         """Põe os itens no carrinho e devolve (carrinho, erro). cid 0: o que estiver aberto no canal, ou um novo."""
@@ -1048,7 +1170,9 @@ class Loja:
                 await self.gravar("INSERT OR REPLACE INTO cupons_usados VALUES (?, ?, ?, ?, 0)", (cid, c["cupom"], c["cliente_id"], time.time()))
         await self._redesenhar(cid)  # os botões somem já, para ninguém confirmar duas vezes
         try:
-            dados = await self._gerar_pix(it, c, total)
+            descricao = " + ".join(i["pedido"] for i in c["itens"])
+            descricao = descricao if len(descricao) <= 200 else descricao[:199] + "…"
+            dados = await self._gerar_pix(it, total, descricao, c["cliente_id"] or it.user.id, c["cliente_id"])
         except Exception as e:
             print(f"[Carrinho] Pix do {cid}: {type(e).__name__}: {str(e)[:300]}")
             await self.gravar("UPDATE carrinhos SET status = 'aberto' WHERE id = ?", (cid,))
@@ -1058,22 +1182,22 @@ class Loja:
         await self.gravar("UPDATE carrinhos SET status = 'aguardando', payment_id = ? WHERE id = ?", (str(dados["payment_id"]), cid))
         self.g["iniciar_monitoramento_pagamento"](dados)
 
-    async def _gerar_pix(self, it: discord.Interaction, c: dict, total: float) -> dict:
+    async def _gerar_pix(self, it: discord.Interaction, total: float, descricao: str, quem: int, cliente: int | None, mandar=None) -> dict:
         g, agora = self.g, datetime.now(timezone.utc)
         expira = agora + timedelta(minutes=int(g["EXPIRACAO_PIX_MINUTOS"]))
-        descricao = " + ".join(i["pedido"] for i in c["itens"])
-        descricao = descricao if len(descricao) <= 200 else descricao[:199] + "…"
         cobranca = await g["criar_cobranca_pix_mp"](total, descricao, expira)
         dados = {"payment_id": cobranca["payment_id"], "guild_id": it.guild.id, "channel_id": it.channel.id, "message_id": 0,
-                 "user_id": c["cliente_id"] or it.user.id, "valor": total, "descricao": descricao, "status": cobranca["status"],
+                 "user_id": quem, "valor": total, "descricao": descricao, "status": cobranca["status"],
                  "qr_code": cobranca["qr_code"], "expira_em": int(expira.timestamp()), "criado_em": int(agora.timestamp())}
         qr = g["decodificar_qr_base64"](cobranca.get("qr_code_base64"))
         extra = {"file": discord.File(qr, filename="qrcode_mp.png")} if qr else {}
-        msg = await it.channel.send(embed=g["montar_embed_mp"](dados, incluir_qr_anexo=bool(qr)), view=g["criar_view_mp"](dados), **extra)
+        if mandar:
+            extra["wait"] = True
+        msg = await (mandar or it.channel.send)(embed=g["montar_embed_mp"](dados, incluir_qr_anexo=bool(qr)), view=g["criar_view_mp"](dados), **extra)
         dados["message_id"] = msg.id
         g["salvar_pagamento_mp"](dados)
         if "salvar_cliente_pix" in g:
-            g["salvar_cliente_pix"](dados["payment_id"], c["cliente_id"])
+            g["salvar_cliente_pix"](dados["payment_id"], cliente)
         return dados
 
     async def pix_mudou(self, payment_id: str, status: str):
@@ -1287,6 +1411,132 @@ class Loja:
         return self.tx("loja.repasse:descricao:1", **{k: d[k] for k in ("jogo", "servico", "valor", "prazo", "exploracao", "restricoes")})
 
     # ==========================================================================
+    # Vários pedidos no mesmo ticket e /maispedido (3 bots)
+    # Em finalizados_farm, o primeiro pedido usa o número do canal; os seguintes usam o número do canal + 1, + 2...
+    # ==========================================================================
+    async def negocios(self, canal_id: int) -> tuple[list[dict], list[dict]]:
+        """(o que já foi para o tópico, o que os farms pegaram e ainda não foi), do mais antigo para o mais novo."""
+        cols = ("chave", "farm", "msg_id", "topico_id", "criado", "pedidos", "pago")
+        feitos = [dict(zip(cols, r)) for r in await self.ler(
+            "SELECT canal_id, farm_id, msg_id, topico_id, criado_em, pedidos, pago_em FROM finalizados_farm WHERE ticket_id = ? OR canal_id = ? ORDER BY canal_id", (canal_id, canal_id))]
+        cols = ("id", "farm", "servico", "valor", "prazo", "assumido", "dados")
+        todos = [dict(zip(cols, r)) for r in await self.ler(
+            "SELECT p.msg_id, p.farm_id, p.servico, p.valor, p.prazo, p.assumido_em, g.dados FROM pedidos_farm p LEFT JOIN pedidos_geral g ON g.msg_id = p.msg_id "
+            "WHERE p.canal_id = ? AND p.farm_id IS NOT NULL ORDER BY p.assumido_em, p.msg_id", (canal_id,))]
+        fora = set()
+        for f in feitos:
+            f["criado"] = f["criado"] or (((f["msg_id"] >> 22) + 1420070400000) / 1000 if f["msg_id"] else 0)
+            if f["pedidos"] is None:  # finalizado antes de um ticket poder ter vários pedidos
+                fora |= {p["id"] for p in todos if p["farm"] == f["farm"] and (p["assumido"] or 0) <= f["criado"]}
+            else:
+                fora |= set(json.loads(f["pedidos"]))
+        for p in todos:
+            d = json.loads(p.pop("dados") or "{}")
+            p["extra"], p["repasse"] = bool(d.get("extra")), bool(d.get("repasse"))
+        for p in todos:  # repassado: outro farm pegou o mesmo pedido depois
+            p["passou"] = not p["extra"] and any(q["repasse"] and q["farm"] != p["farm"] and q["id"] > p["id"] for q in todos)
+        return feitos, [p for p in todos if p["id"] not in fora]
+
+    async def ultima_chave(self, canal_id: int) -> int:
+        """O pedido mais novo do ticket: é nele que entra a avaliação do cliente."""
+        r = await self.ler("SELECT MAX(canal_id) FROM finalizados_farm WHERE ticket_id = ?", (canal_id,))
+        return r[0][0] or canal_id
+
+    async def farm_do_feedback(self, canal_id: int, autor_id: int) -> int | None:
+        """De quem é o /feedback quando ninguém preenche o responsável."""
+        feitos, pend = await self.negocios(canal_id)
+        ultimo = max((f["criado"] for f in feitos), default=0)
+        if any(p["farm"] == autor_id and not p["passou"] for p in pend):
+            return autor_id
+        vivos = [p for p in pend if not p["passou"] and (p["assumido"] or 0) >= ultimo]
+        if vivos:
+            return vivos[-1]["farm"]
+        return feitos[-1]["farm"] if feitos else pend[-1]["farm"] if pend else None
+
+    async def a_finalizar(self, canal_id: int, farm_id: int) -> list[dict]:
+        """O que vai para o tópico agora. Cada item: ids, servico, valor, prazo, assumido."""
+        feitos, pend = await self.negocios(canal_id)
+        meus = [p for p in pend if p["farm"] == farm_id]
+        meus = [p for p in meus if not p["passou"]] or meus
+        if not meus and pend and not feitos:
+            meus = pend[-1:]  # o responsável escolhido não é quem reagiu: vale o pedido do ticket
+        saida = []
+        for p in meus:
+            nome = str(p["servico"] or "").strip().lower()
+            igual = next((x for x in saida if x["nome"] == nome and not p["extra"] and not x["extra"]), None)
+            if igual:  # o mesmo serviço postado e pego de novo é correção, não outro pedido
+                saida.remove(igual)
+            saida.append(p | {"nome": nome, "ids": (igual["ids"] if igual else []) + [p["id"]], "assumido": igual["assumido"] if igual else p["assumido"]})
+        # o mesmo serviço postado de novo, sem ninguém pegar, também é correção: vale o último valor. Repasse não é correção.
+        for mid, s2, v2, d2 in await self.ler("SELECT p.msg_id, p.servico, p.valor, g.dados FROM pedidos_farm p LEFT JOIN pedidos_geral g ON g.msg_id = p.msg_id "
+                                              "WHERE p.canal_id = ? AND p.farm_id IS NULL ORDER BY p.msg_id", (canal_id,)):
+            if json.loads(d2 or "{}").get("repasse"):
+                continue
+            for x in saida:
+                if not x["extra"] and mid > x["id"] and str(s2 or "").strip().lower() == x["nome"]:
+                    x["valor"] = v2
+        return saida
+
+    async def nova_chave(self, canal_id: int) -> int:
+        r = await self.ler("SELECT MAX(canal_id) FROM finalizados_farm WHERE ticket_id = ? OR canal_id = ?", (canal_id, canal_id))
+        return r[0][0] + 1 if r[0][0] else canal_id
+
+    async def contar_pedido(self, chave: int, farm_id: int, feitos: list[dict]):
+        """O segundo pedido do mesmo farm no ticket também conta no /statsfarm. O primeiro já contou quando ele assumiu."""
+        if any(f["farm"] == farm_id for f in feitos):
+            await self.g["_gravar_pedido_farm"](chave, farm_id)
+
+    async def sumiu_do_topico(self, f: dict) -> bool:
+        """True só quando o Discord confirma que a mensagem não existe mais."""
+        if not f["msg_id"] or f["pago"]:
+            return False
+        try:
+            topico = self.bot.get_channel(f["topico_id"]) or await self.bot.fetch_channel(f["topico_id"])
+            await topico.fetch_message(f["msg_id"])
+        except discord.NotFound:
+            return True
+        except discord.HTTPException:
+            pass
+        return False
+
+    async def comando_mais_pedido(self, it: discord.Interaction, servico: str, valor: str, prazo: str, farm: discord.Member | None):
+        canal = it.channel
+        if not isinstance(canal, discord.TextChannel) or not (self.cliente_do(canal) or await self.farm_do_ticket(canal.id)):
+            return await self.aviso(it, self.tx("loja.mais:resposta:2"))
+        num = valor_numero(valor)
+        if not num or num <= 0:
+            return await self.aviso(it, self.tx("loja.mais:resposta:4"))
+        await it.response.defer(ephemeral=True)
+        if farm is None:
+            feitos, pend = await self.negocios(canal.id)
+            fid = await self.farm_do_ticket(canal.id) or (feitos[-1]["farm"] if feitos else None)
+            if not fid:
+                return await self.aviso(it, self.tx("loja.mais:resposta:3"))
+            try:
+                farm = it.guild.get_member(fid) or await it.guild.fetch_member(fid)
+            except discord.HTTPException:
+                return await self.aviso(it, self.tx("loja.mais:resposta:5"))
+        servico, prazo, texto = limpo(servico), limpo(prazo, 100) or "-", self.brl(num)
+        try:
+            if not canal.permissions_for(farm).view_channel:
+                await canal.set_permissions(farm, read_messages=True, send_messages=True, attach_files=True)
+            # o valor do farm não aparece aqui, porque o cliente lê o ticket
+            msg = await canal.send(content=farm.mention, embed=self.embed("mais", farm=farm.mention, servico=servico, prazo=prazo),
+                                   allowed_mentions=discord.AllowedMentions(users=[farm], roles=False, everyone=False))
+        except discord.HTTPException as e:
+            return await self.aviso(it, self.tx("loja.mais:resposta:6", erro=str(e)[:200]))
+        r = await self.ler("SELECT g.dados FROM pedidos_geral g JOIN pedidos_farm p ON p.msg_id = g.msg_id WHERE p.canal_id = ? ORDER BY g.msg_id DESC LIMIT 1", (canal.id,))
+        antes = json.loads(r[0][0]) if r else {}
+        d = {k: antes.get(k) for k in ("jogo", "sigla", "metodo", "metodo_nome", "cargo")} | {
+            "servico": servico, "valor": texto, "prazo": prazo, "exploracao": "-", "restricoes": "-", "ticket": canal.id, "extra": True}
+        await self.gravar("INSERT OR REPLACE INTO pedidos_geral VALUES (?, ?)", (msg.id, json.dumps(d, ensure_ascii=False)))
+        await self.gravar("INSERT OR REPLACE INTO pedidos_farm (msg_id, canal_id, servico, valor, prazo, farm_id, assumido_em) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                          (msg.id, canal.id, servico, texto, prazo, farm.id, time.time()))
+        if farm.id not in self.g["responsaveis_ticket"].get(canal.id, []):
+            self.g["registrar_responsavel_ticket"](canal.id, farm.id)
+        await self.aviso(it, self.tx("loja.mais:resposta:1", farm=farm.mention, servico=servico, valor=texto))
+
+    # ==========================================================================
     # Pago no PV (3 bots)
     # ==========================================================================
     async def pago_no_pv(self, farm_id: int, embed: discord.Embed, link: str = "") -> bool:
@@ -1374,29 +1624,49 @@ class Loja:
         return (await self._pedido_do_canal(canal_id))[0]
 
     async def finalizar(self, canal: discord.TextChannel, pessoa: discord.Member) -> tuple[str, dict]:
-        """/feedback: manda o pedido e o Pix no tópico do farm, uma vez por ticket. Devolve (aviso, argumentos a mais da resposta)."""
-        ja = await self.ler("SELECT topico_id, msg_id FROM finalizados_farm WHERE canal_id = ?", (canal.id,))
-        if ja and ja[0][1]:
-            return self.tx("loja.topico:resposta:4", link=f"https://discord.com/channels/{canal.guild.id}/{ja[0][0]}/{ja[0][1]}"), {}
-        p = await self.ler("SELECT servico, valor, prazo, assumido_em, msg_id FROM pedidos_farm WHERE canal_id = ? AND farm_id IS NOT NULL "
-                           "ORDER BY farm_id = ? DESC, assumido_em DESC LIMIT 1", (canal.id, pessoa.id))
+        """/feedback: manda no tópico do farm cada pedido que ainda não foi. Devolve (aviso, argumentos a mais da resposta)."""
+        async with self.trava_fim:
+            return await self._finalizar(canal, pessoa)
+
+    async def _finalizar(self, canal: discord.TextChannel, pessoa: discord.Member) -> tuple[str, dict]:
+        feitos, _ = await self.negocios(canal.id)
+        itens = await self.a_finalizar(canal.id, pessoa.id)
+        parados = [f for f in feitos if not f["msg_id"]]  # guardados porque o farm ainda não tinha tópico
+        if feitos and not itens and not parados:
+            sumidos = [f for f in feitos if await self.sumiu_do_topico(f)]
+            if sumidos:
+                certo = [await self._mandar_finalizado(f["chave"]) for f in sumidos]
+                return self.tx("loja.mais:resposta:7" if all(certo) else "loja.topico:resposta:5"), {}
+            f = feitos[-1]
+            return self.tx("loja.topico:resposta:4", link=f"https://discord.com/channels/{canal.guild.id}/{f['topico_id']}/{f['msg_id']}"), {}
         eh_farm = any(c.id in self.g["IDS_CARGOS_FARMS"] for c in getattr(pessoa, "roles", []))
-        if not p and not eh_farm:
-            return "", {}  # atendimento da própria equipe: não tem farm para pagar
-        servico, valor, prazo, assumido, msg_id = p[0] if p else (None, None, None, None, 0)
-        # o mesmo serviço postado de novo, sem ninguém pegar, é correção: vale o último valor. Repasse não é correção.
-        for s2, v2, d2 in await self.ler("SELECT p.servico, p.valor, g.dados FROM pedidos_farm p LEFT JOIN pedidos_geral g ON g.msg_id = p.msg_id "
-                                         "WHERE p.canal_id = ? AND p.farm_id IS NULL AND p.msg_id > ? ORDER BY p.msg_id", (canal.id, msg_id or 0)):
-            if p and s2 == servico and not json.loads(d2 or "{}").get("repasse"):
-                valor = v2
-        texto, atraso, tempo, final = await self._valor_com_atraso(canal.id, valor, prazo, assumido)
-        await self.gravar("INSERT OR IGNORE INTO finalizados_farm (canal_id, farm_id, ticket, valor, atraso, servico, tempo, valor_final, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                          (canal.id, pessoa.id, canal.mention, texto, atraso, servico or "não informado", tempo, final, time.time()))
-        await self.guardar_imagem(canal)
-        if not await self.ler("SELECT 1 FROM farm_topicos WHERE farm_id = ?", (pessoa.id,)):
-            v = self._botoes([("loja:cadastro", self.tx("loja.cadastro:botao:1"), "", "primary")]) if self.cadastro else None
-            return self.tx("loja.topico:resposta:3", farm=pessoa.mention), {"view": v} if v else {}
-        return ("" if await self._mandar_finalizado(canal.id) else self.tx("loja.topico:resposta:5")), {}
+        if not itens and not feitos:
+            if not eh_farm:
+                return "", {}  # atendimento da própria equipe: não tem farm para pagar
+            itens = [{"ids": [], "servico": None, "valor": None, "prazo": None, "assumido": None}]
+        desde, chaves = max((f["criado"] for f in feitos), default=0), [f["chave"] for f in parados]
+        for x in itens:
+            chave = await self.nova_chave(canal.id)
+            texto, atraso, tempo, final = await self._valor_com_atraso(canal.id, x["valor"], x["prazo"], x["assumido"])
+            await self.gravar("INSERT OR IGNORE INTO finalizados_farm (canal_id, farm_id, ticket, valor, atraso, servico, tempo, valor_final, criado_em, ticket_id, pedidos) "
+                              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                              (chave, pessoa.id, canal.mention, texto, atraso, x["servico"] or "não informado", tempo, final, time.time(), canal.id, json.dumps(x["ids"])))
+            await self.contar_pedido(chave, pessoa.id, feitos)
+            feitos.append({"farm": pessoa.id})
+            chaves.append(chave)
+        if itens:
+            await self.guardar_imagem(canal, chaves[-1], desde)
+        sem_topico, certo = 0, True
+        for chave in chaves:
+            dono = (await self.ler("SELECT farm_id FROM finalizados_farm WHERE canal_id = ?", (chave,)))[0][0]
+            if not await self.ler("SELECT 1 FROM farm_topicos WHERE farm_id = ?", (dono,)):
+                sem_topico = dono
+            else:
+                certo = await self._mandar_finalizado(chave) and certo
+        if sem_topico:
+            v = self._botoes([("loja:cadastro", self.tx("loja.cadastro:botao:1"), "", "primary")]) if self.cadastro and sem_topico == pessoa.id else None
+            return self.tx("loja.topico:resposta:3", farm=f"<@{sem_topico}>"), {"view": v} if v else {}
+        return ("" if certo else self.tx("loja.topico:resposta:5")), {}
 
     async def _valor_com_atraso(self, canal_id: int, valor, prazo, assumido) -> tuple:
         """(valor, linhas do atraso, tempo, valor em número)"""

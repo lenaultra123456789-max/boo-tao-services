@@ -765,7 +765,7 @@ class ModalLoginCliente(discord.ui.Modal):
         embed_login = embed_ficha(respostas, COR_VERMELHO)
         await interaction.response.defer()
         msg_login = await interaction.followup.send(
-            embed=embed_login, ephemeral=False, wait=True
+            embed=embed_login, ephemeral=False, wait=True, view=LOJA.botao_login(interaction.user.id)
         )
         try:
             await msg_login.pin()
@@ -1990,7 +1990,7 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
 # 📌 COMANDOS SLASH
 # ==============================================================================
 # ==============================================================================
-# 🧾 COMANDO /pix
+# 🧾 /pix, /carrinho e /maispedido ficam no loja_extras.py
 # ==============================================================================
 @bot.tree.command(
     name="aprovarfarm",
@@ -2421,7 +2421,7 @@ async def concluido(
     atendente = responsavel or interaction.user
     if responsavel is None and canal is not None and interaction.guild:
         # se um farm pegou o pedido deste ticket, é dele, mesmo que a equipe mande o comando
-        atendente = interaction.guild.get_member(await LOJA.farm_do_ticket(canal.id) or 0) or atendente
+        atendente = interaction.guild.get_member(await LOJA.farm_do_feedback(canal.id, interaction.user.id) or 0) or atendente
     cliente = None
 
     # 🍒 o bot descobre sozinho quem abriu o ticket (está no tópico do canal: "Ticket de <id>")
